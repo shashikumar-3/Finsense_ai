@@ -1,21 +1,23 @@
+import { lazy, Suspense } from 'react'
 import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
 import { AnimatePresence } from 'framer-motion'
 import AppShell from './components/AppShell'
 import LoadingScreen from './components/LoadingScreen'
 import { ProtectedRoute, PublicOnlyRoute } from './components/RouteGuards'
-import AnalyticsPage from './pages/AnalyticsPage'
-import BehaviorPage from './pages/BehaviorPage'
-import DashboardPage from './pages/DashboardPage'
-import InsightsPage from './pages/InsightsPage'
-import FinancialPlannerPage from './pages/FinancialPlannerPage'
 import LoginPage from './pages/LoginPage'
-import ProfilePage from './pages/ProfilePage'
-import PortfolioPage from './pages/PortfolioPage'
-import ReportsPage from './pages/ReportsPage'
 import SignInPage from './pages/SignInPage'
-import StockDetailPage from './pages/StockDetailPage'
-import StocksPage from './pages/StocksPage'
 import { useAuth } from './context/AuthContext'
+
+const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage'))
+const BehaviorPage = lazy(() => import('./pages/BehaviorPage'))
+const DashboardPage = lazy(() => import('./pages/DashboardPage'))
+const InsightsPage = lazy(() => import('./pages/InsightsPage'))
+const FinancialPlannerPage = lazy(() => import('./pages/FinancialPlannerPage'))
+const ProfilePage = lazy(() => import('./pages/ProfilePage'))
+const PortfolioPage = lazy(() => import('./pages/PortfolioPage'))
+const ReportsPage = lazy(() => import('./pages/ReportsPage'))
+const StockDetailPage = lazy(() => import('./pages/StockDetailPage'))
+const StocksPage = lazy(() => import('./pages/StocksPage'))
 
 function ProtectedAppLayout() {
   return (
@@ -35,7 +37,8 @@ function App() {
 
   return (
     <AnimatePresence mode="wait">
-      <Routes location={location} key={location.pathname}>
+      <Suspense fallback={<LoadingScreen message="Loading FinSense AI..." />}>
+        <Routes location={location} key={location.pathname}>
         <Route
           path="/"
           element={<Navigate to={isAuthenticated ? '/home' : '/login'} replace />}
@@ -62,7 +65,8 @@ function App() {
             <Route path="/settings" element={<Navigate to="/profile?tab=settings" replace />} />
           </Route>
         </Route>
-      </Routes>
+        </Routes>
+      </Suspense>
     </AnimatePresence>
   )
 }

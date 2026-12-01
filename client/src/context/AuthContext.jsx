@@ -73,6 +73,7 @@ function mapProfileToUser(authUser, profile) {
       metadata.picture ||
       null,
     preferences: metadata.finsense_preferences || {},
+    preferencesUpdatedAt: metadata.finsense_preferences_updated_at || null,
     authProvider:
       profile?.auth_provider ||
       metadata.auth_provider ||

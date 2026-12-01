@@ -16,6 +16,11 @@ test('CSV escapes formula-like and comma-containing values', () => {
   assert.match(csv, /'=IMPORT\(\)/)
 })
 
+test('portfolio CSV maps FIFO average purchase price to Average Cost', () => {
+  const report = buildPortfolioReport({ portfolio: { name: 'Test', base_currency: 'INR' }, holdings: [{ symbol: 'TCS', quantity: 2, average_purchase_price: 125, currency: 'INR' }], quotes: {} })
+  assert.match(reportCsv(report), /TCS,2,125/)
+})
+
 test('PDF export has a valid PDF header', () => {
   const pdf = buildSimplePdf({ title: 'Test', generatedAt: '2026-01-01', sections: [{ title: 'Summary', rows: [{ label: 'Value', value: 10 }] }] })
   assert.equal(pdf.subarray(0, 8).toString(), '%PDF-1.4')

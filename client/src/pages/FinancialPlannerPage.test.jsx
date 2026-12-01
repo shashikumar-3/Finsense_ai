@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import FinancialPlannerPage from './FinancialPlannerPage'
-import { fetchFinancialPlanner, saveFinancialProfile } from '../api/financialPlannerApi'
+import { createPlanningRecord, fetchFinancialPlanner, saveFinancialProfile } from '../api/financialPlannerApi'
 
 vi.mock('../api/financialPlannerApi', () => ({ fetchFinancialPlanner: vi.fn(), saveFinancialProfile: vi.fn(), createPlanningRecord: vi.fn(), comparePlannerScenarios: vi.fn(), explainFinancialPlan: vi.fn() }))
 
@@ -23,6 +23,19 @@ describe('FinancialPlannerPage', () => {
     fireEvent.change(screen.getByLabelText('Monthly take-home income'), { target: { value: '60000' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save profile' }))
     await waitFor(() => expect(saveFinancialProfile).toHaveBeenCalledWith(expect.objectContaining({ monthly_take_home: '60000' })))
+  })
+
+  it('submits a non-negative monthly contribution when creating a goal', async () => {
+    createPlanningRecord.mockResolvedValue({ success: true, record: { id: 'goal-1' } })
+    render(<FinancialPlannerPage />)
+    await screen.findByText('Create a goal')
+    fireEvent.change(screen.getByPlaceholderText('Goal name'), { target: { value: 'Emergency reserve' } })
+    fireEvent.change(screen.getByPlaceholderText('Target amount'), { target: { value: '12000' } })
+    fireEvent.change(screen.getByLabelText('Monthly contribution'), { target: { value: '1000' } })
+    const dateInput = document.querySelector('input[type="date"]')
+    fireEvent.change(dateInput, { target: { value: '2030-01-01' } })
+    fireEvent.click(screen.getByRole('button', { name: /add goal/i }))
+    await waitFor(() => expect(createPlanningRecord).toHaveBeenCalledWith('goal', expect.objectContaining({ monthly_contribution: 1000 })))
   })
 
   it('shows an actionable storage message instead of rendering unusable planner controls', async () => {

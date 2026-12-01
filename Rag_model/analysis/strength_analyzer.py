@@ -7,6 +7,7 @@ excluded from the weighted result and never silently converted to zero.
 from __future__ import annotations
 
 import math
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any
 
@@ -57,6 +58,21 @@ def _component(name: str, score: float | None, values: dict[str, Any], evidence:
     }
 
 
+def _read_statement(
+    symbol: str,
+    attribute: str,
+    info: dict[str, Any],
+    label: str,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Read one statement frame on an isolated ticker instance."""
+    try:
+        ticker = yf.Ticker(normalize_symbol(symbol))
+        frame = getattr(ticker, attribute, None)
+        return _statement_records(frame, info), None
+    except Exception as error:
+        return [], f"{label} financial statements could not be retrieved: {error}"
+
+
 def fetch_fundamentals(symbol: str) -> dict[str, Any]:
     """Read provider-supplied ratios and statement periods without inventing gaps."""
     try:
@@ -87,16 +103,17 @@ def fetch_fundamentals(symbol: str) -> dict[str, Any]:
     financial_sector = any(term in str(sector).lower() for term in ("financial", "bank", "insurance"))
     available = sum(value is not None for value in metrics.values())
     statement_warnings: list[str] = []
-    try:
-        annual = _statement_records(getattr(ticker, "income_stmt", None), info)
-    except Exception as error:
-        annual = []
-        statement_warnings.append(f"Annual financial statements could not be retrieved: {error}")
-    try:
-        quarterly = _statement_records(getattr(ticker, "quarterly_income_stmt", None), info)
-    except Exception as error:
-        quarterly = []
-        statement_warnings.append(f"Quarterly financial statements could not be retrieved: {error}")
+    # Annual and quarterly statements are independent provider calls. Loading
+    # them together keeps a chat request from paying for both latencies in
+    # series while each thread uses its own ticker instance.
+    with ThreadPoolExecutor(max_workers=2) as statement_pool:
+        annual_future = statement_pool.submit(_read_statement, symbol, "income_stmt", info, "Annual")
+        quarterly_future = statement_pool.submit(_read_statement, symbol, "quarterly_income_stmt", info, "Quarterly")
+        annual, annual_warning = annual_future.result()
+        quarterly, quarterly_warning = quarterly_future.result()
+    for warning in (annual_warning, quarterly_warning):
+        if warning:
+            statement_warnings.append(warning)
     statement_summary = build_statement_summary(annual, quarterly, statement_warnings)
     available_fields = sorted([key for key, value in metrics.items() if value is not None] + [key for key, value in {
         "sector": sector, "industry": info.get("industry"), "company_name": info.get("longName") or info.get("shortName"),
@@ -295,16 +312,32 @@ def compare_components(fundamental: dict[str, Any], technical: dict[str, Any], n
     return {"classification": classification, "evidence": evidence, "contradictory_evidence": news.get("evidence", []), "limitations": ["This is an analytical comparison, not a valuation conclusion or recommendation."]}
 
 
-def analyze_strength(symbol: str) -> dict[str, Any]:
+def analyze_strength(symbol: str, include_news: bool = True) -> dict[str, Any]:
     normalized = normalize_symbol(symbol)
-    fundamentals_raw = fetch_fundamentals(normalized)
+    # Fundamentals, price history, and news come from independent providers.
+    # Run them together so the slowest provider bounds the request instead of
+    # the sum of every provider latency.
+    with ThreadPoolExecutor(max_workers=3) as provider_pool:
+        fundamentals_future = provider_pool.submit(fetch_fundamentals, normalized)
+        history_future = provider_pool.submit(get_historical_data, normalized)
+        news_future = provider_pool.submit(process_stock_news, normalized) if include_news else None
+
+        fundamentals_raw = fundamentals_future.result()
+        history = history_future.result()
+        if news_future is None:
+            news_raw = {
+                "is_valid": False,
+                "error": "News retrieval was skipped for this request.",
+                "top_headlines": [],
+            }
+        else:
+            try:
+                news_raw = news_future.result()
+            except Exception as error:
+                news_raw = {"is_valid": False, "error": f"News processing failed: {error}", "top_headlines": []}
+
     fundamentals = score_fundamentals(fundamentals_raw)
-    history = get_historical_data(normalized)
     technical = score_technicals(history)
-    try:
-        news_raw = process_stock_news(normalized)
-    except Exception as error:
-        news_raw = {"is_valid": False, "error": f"News processing failed: {error}", "top_headlines": []}
     news = score_news(news_raw)
     hype = detect_hype(history, news_raw)
     comparison = compare_components(fundamentals, technical, news, hype)

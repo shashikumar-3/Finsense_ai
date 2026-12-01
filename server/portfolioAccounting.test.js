@@ -29,6 +29,20 @@ test('same timestamps use created/id ordering and oversells are rejected', () =>
   assert.throws(() => accountFifoTransactions([sell('s', 1, 100, '2025-01-01T00:00:00Z')]), /Sale exceeds available FIFO quantity/)
 })
 
+test('holding-level realized P&L matches aggregate P&L and keeps exchanges separate', () => {
+  const result = accountFifoTransactions([
+    { ...buy('nse-buy', 10, 100, '2025-01-01T10:00:00Z'), exchange: 'NSE' },
+    { ...sell('nse-sell', 5, 150, '2025-02-01T10:00:00Z'), exchange: 'NSE' },
+    { id: 'bse-buy', symbol: 'TCS', exchange: 'BSE', currency: 'INR', transaction_type: 'BUY', quantity: 2, unit_price: 90, executed_at: '2025-01-01T10:00:00Z' },
+  ], { TCS: { price: 160, currency: 'INR' } })
+  const nseRow = result.rows.find((row) => row.exchange === 'NSE')
+  const bseRow = result.rows.find((row) => row.exchange === 'BSE')
+  assert.equal(nseRow.realized_pnl, 250)
+  assert.equal(result.realizedPnl, 250)
+  assert.equal(nseRow.quantity, 5)
+  assert.equal(bseRow.realized_pnl, 0)
+})
+
 test('tax estimates are separated by holding period and never tax losses', () => {
   const result = accountFifoTransactions([
     buy('1', 1, 100, '2024-01-01T00:00:00Z'),

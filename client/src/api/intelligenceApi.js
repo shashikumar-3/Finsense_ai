@@ -1,3 +1,5 @@
+import { supabase } from '../lib/supabase'
+
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000'
 
 async function parseJson(response) {
@@ -43,10 +45,15 @@ export async function fetchStockIntelligenceBatch(
 }
 
 export async function refreshStockIntelligence(payload) {
+  const { data, error } = await supabase.auth.getSession()
+  const token = data?.session?.access_token
+  if (error || !token) throw new Error('Authentication is required.')
+
   const response = await fetch(`${API_BASE_URL}/api/intelligence/refresh`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify(payload),
   })

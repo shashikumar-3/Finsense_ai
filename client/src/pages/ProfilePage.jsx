@@ -1,13 +1,9 @@
-import { Check, ChevronRight } from 'lucide-react'
+import { ChevronRight } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import PageHeader from '../components/PageHeader'
 import SectionCard from '../components/SectionCard'
-import {
-  profileAccountItems,
-  profileHighlights,
-  settingsGroups,
-} from '../data/mockData'
+import { profileAccountItems, settingsGroups } from '../data/mockData'
 import { useAuth } from '../context/AuthContext'
 import { supabase } from '../lib/supabase'
 import { normalizePreferences, readPreferences, writePreferences } from '../lib/preferences'
@@ -62,7 +58,8 @@ function ProfilePage() {
       setSavingPreference(key)
       setPreferenceError('')
       try {
-        const { error } = await supabase.auth.updateUser({ data: { finsense_preferences: next } })
+        const updatedAt = new Date().toISOString()
+        const { error } = await supabase.auth.updateUser({ data: { finsense_preferences: next, finsense_preferences_updated_at: updatedAt } })
         if (error) throw error
         setPreferences(next)
         writePreferences(user, next)
@@ -79,8 +76,8 @@ function ProfilePage() {
     name: user.name,
     role: 'FinSense account owner',
     location: user.email,
-    riskBand: 'Balanced',
-    goal: 'Build higher-confidence financial decisions',
+    riskBand: user.riskBand || 'Unavailable',
+    goal: user.primaryGoal || 'Unavailable',
   }
 
   return (
@@ -161,16 +158,18 @@ function ProfilePage() {
             </div>
 
             <div className="mt-5 grid gap-4 md:grid-cols-3">
-              {profileHighlights.map(({ label, value, icon: Icon }) => (
+              {[
+                ['Net worth path', user.netWorthPath],
+                ['Decision discipline', user.decisionDiscipline],
+                ['Portfolio resilience', user.portfolioResilience],
+              ].map(([label, value], index) => (
                 <div
                   key={label}
                   className="elevate-hover rounded-[26px] border border-white/10 bg-white/[0.03] p-5"
                 >
-                  <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-cyan/20 bg-white/10 text-cyan">
-                    <Icon className="h-5 w-5" />
-                  </div>
+                  <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-cyan/20 bg-white/10 text-cyan">{index + 1}</div>
                   <p className="mt-5 text-sm text-slate-400">{label}</p>
-                  <h3 className="mt-2 font-display text-2xl text-white">{value}</h3>
+                  <h3 className="mt-2 font-display text-2xl text-white">{value || 'Unavailable'}</h3>
                 </div>
               ))}
             </div>
@@ -210,12 +209,10 @@ function ProfilePage() {
                       className="elevate-hover flex items-center justify-between rounded-[24px] border border-white/10 bg-slate-950/30 px-4 py-4"
                     >
                       <div className="flex items-center gap-3">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-2xl border border-cyan/20 bg-cyan/10 text-cyan">
-                          <Check className="h-4 w-4" />
-                        </div>
+                        <div className="flex h-10 w-10 items-center justify-center rounded-2xl border border-amber-400/20 bg-amber-400/10 text-amber-200">i</div>
                         <div>
                           <p className="font-medium text-white">{item}</p>
-                          <p className="text-sm text-slate-500">Managed as part of your profile access area</p>
+                          <p className="text-sm text-slate-500">Coming soon; this control is not active yet.</p>
                         </div>
                       </div>
                       <ChevronRight className="h-4 w-4 text-slate-500" />

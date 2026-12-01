@@ -1,10 +1,28 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fetchAgentResponse } from './agentApi'
 
+const { getSession } = vi.hoisted(() => ({ getSession: vi.fn() }))
+vi.mock('../lib/supabase', () => ({ supabase: { auth: { getSession } } }))
+
 describe('agentApi conversation context', () => {
   afterEach(() => vi.restoreAllMocks())
 
+  it('sends the authenticated Supabase access token to the AI endpoint', async () => {
+    getSession.mockResolvedValue({ data: { session: { access_token: 'test-token' } }, error: null })
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      headers: { get: () => 'application/json' },
+      json: async () => ({ success: true, answer: 'Answer' }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await fetchAgentResponse('TCS', 'Give me an outlook.', { timeoutMs: 1000 })
+
+    expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer test-token')
+  })
+
   it('sends only the bounded recent conversation with the stock question', async () => {
+    getSession.mockResolvedValue({ data: { session: { access_token: 'test-token' } }, error: null })
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       headers: { get: () => 'application/json' },
@@ -23,6 +41,7 @@ describe('agentApi conversation context', () => {
   })
 
   it('normalizes a legacy nested RAG response and rejects empty answers', async () => {
+    getSession.mockResolvedValue({ data: { session: { access_token: 'test-token' } }, error: null })
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
       ok: true,
       headers: { get: () => 'application/json' },

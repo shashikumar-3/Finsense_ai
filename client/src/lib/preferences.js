@@ -23,7 +23,13 @@ export function normalizePreferences(value = {}) {
 export function readPreferences(user) {
   const metadataPreferences = user?.preferences || {}
   try {
-    const stored = JSON.parse(window.localStorage.getItem(storageKey(user?.id)) || '{}')
+    const storedValue = JSON.parse(window.localStorage.getItem(storageKey(user?.id)) || 'null')
+    const stored = storedValue?.preferences || storedValue || {}
+    const metadataUpdatedAt = Date.parse(user?.preferencesUpdatedAt || '')
+    const localUpdatedAt = Date.parse(storedValue?.updatedAt || '')
+    if (Object.keys(metadataPreferences).length && (!Number.isFinite(localUpdatedAt) || !Number.isFinite(metadataUpdatedAt) || metadataUpdatedAt >= localUpdatedAt)) {
+      return normalizePreferences(metadataPreferences)
+    }
     return normalizePreferences({ ...metadataPreferences, ...stored })
   } catch {
     return normalizePreferences(metadataPreferences)
@@ -32,13 +38,16 @@ export function readPreferences(user) {
 
 export function writePreferences(user, preferences) {
   const normalized = normalizePreferences(preferences)
-  window.localStorage.setItem(storageKey(user?.id), JSON.stringify(normalized))
+  window.localStorage.setItem(storageKey(user?.id), JSON.stringify({ ...normalized, updatedAt: new Date().toISOString() }))
   window.dispatchEvent(new CustomEvent(EVENT_NAME, { detail: { userId: user?.id, preferences: normalized } }))
   return normalized
 }
 
 export function usePreferences(user) {
   const [preferences, setPreferences] = useState(() => readPreferences(user))
+  const userId = user?.id
+  const userPreferences = user?.preferences
+  const preferencesUpdatedAt = user?.preferencesUpdatedAt
   useEffect(() => {
     setPreferences(readPreferences(user))
     const onChange = (event) => {
@@ -46,7 +55,10 @@ export function usePreferences(user) {
     }
     window.addEventListener(EVENT_NAME, onChange)
     return () => window.removeEventListener(EVENT_NAME, onChange)
-  }, [user?.id, user?.preferences])
+    // The user object can be recreated by auth consumers; these stable fields
+    // are the actual inputs that should trigger preference synchronization.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId, userPreferences, preferencesUpdatedAt])
   return useMemo(() => preferences, [preferences])
 }
 

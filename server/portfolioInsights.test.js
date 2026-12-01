@@ -1,5 +1,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
 
 const {
   buildPortfolioInsightCacheKey,
@@ -48,4 +50,12 @@ test('builds a grounded deterministic portfolio explanation when AI is unavailab
   assert.match(answer, /TCS is the largest valued holding at 70%/)
   assert.match(answer, /Technology 70%/)
   assert.match(answer, /deterministic explanation/)
+})
+
+test('portfolio insights route explicitly scopes the portfolio lookup to the authenticated user', () => {
+  const source = fs.readFileSync(path.join(__dirname, 'server.js'), 'utf8')
+  const routeStart = source.indexOf("app.post('/api/portfolio/:portfolioId/insights'")
+  const routeEnd = source.indexOf("app.get('/api/portfolio/:portfolioId/behavior'", routeStart)
+  const route = source.slice(routeStart, routeEnd)
+  assert.match(route, /\.eq\('user_id', user\.id\)/)
 })

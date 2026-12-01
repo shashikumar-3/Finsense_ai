@@ -45,6 +45,17 @@ def _derive_trend(close: float | None, sma_20: float | None, sma_50: float | Non
     return "Sideways"
 
 
+def _return_over_sessions(close: pd.Series, sessions: int) -> float | None:
+    """Return the observed close-to-close change for a completed lookback window."""
+    if len(close) <= sessions:
+        return None
+    start = _to_float(close.iloc[-(sessions + 1)])
+    end = _to_float(close.iloc[-1])
+    if start is None or end is None or start == 0:
+        return None
+    return ((end - start) / start) * 100
+
+
 def calculate_technicals(df: pd.DataFrame) -> dict[str, Any]:
     """Calculate reusable technical indicators from OHLCV history."""
 
@@ -101,6 +112,10 @@ def calculate_technicals(df: pd.DataFrame) -> dict[str, Any]:
     middle_band = _to_float(_get_first_matching_value(latest, ("BBM_",)))
     lower_band = _to_float(_get_first_matching_value(latest, ("BBL_",)))
 
+    recent_60 = working_df.tail(min(len(working_df), 60))
+    support = _to_float(recent_60["Low"].min()) if not recent_60.empty else None
+    resistance = _to_float(recent_60["High"].max()) if not recent_60.empty else None
+
     return {
         "is_valid": True,
         "date": latest["Date"].strftime("%Y-%m-%d"),
@@ -121,5 +136,11 @@ def calculate_technicals(df: pd.DataFrame) -> dict[str, Any]:
             "lower": lower_band,
         },
         "volume_average": _to_float(latest.get("volume_average")),
+        "volume": _to_float(latest.get("Volume")),
+        "return_1m_percent": _return_over_sessions(close, 21),
+        "return_3m_percent": _return_over_sessions(close, 63),
+        "return_6m_percent": _return_over_sessions(close, 126),
+        "support_60_session": support,
+        "resistance_60_session": resistance,
         "trend": _derive_trend(close_value, sma_20, sma_50, sma_200),
     }

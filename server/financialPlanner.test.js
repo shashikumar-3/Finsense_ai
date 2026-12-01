@@ -82,3 +82,17 @@ test('profile-only baseline establishes realistic cash flow and future wealth', 
   assert.ok(result.projection.endingNominal > 50000000, 'Wealth projection should grow significantly with surplus')
   assert.equal(result.emergencyFund.target, 180000)
 })
+
+test('goal projection includes goal-specific contributions', () => {
+  const targetDate = new Date(Date.now() + 12 * 30.4375 * 86400000).toISOString().slice(0, 10)
+  const result = calculatePlanner({ profile: { age: 30, retirement_age: 40, expected_return_percent: 0, inflation_percent: 0 }, goals: [{ id: 'goal-1', name: 'Reserve', target_amount: 12000, current_amount: 0, monthly_contribution: 1000, target_date: targetDate }] })
+  assert.equal(result.goals[0].projectedAmount, 12000)
+  assert.equal(result.goals[0].status, 'on_track')
+})
+
+test('goal beyond the household horizon is explicit instead of using the last projection point', () => {
+  const targetDate = new Date(Date.now() + 5 * 365 * 86400000).toISOString().slice(0, 10)
+  const result = calculatePlanner({ profile: { age: 30, retirement_age: 31, expected_return_percent: 8, inflation_percent: 6 }, goals: [{ id: 'goal-2', name: 'Long goal', target_amount: 100000, current_amount: 0, target_date: targetDate }] })
+  assert.equal(result.goals[0].status, 'beyond_horizon')
+  assert.equal(result.goals[0].projectedAmount, null)
+})

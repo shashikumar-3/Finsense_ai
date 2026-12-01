@@ -153,6 +153,7 @@ function FinancialPlannerPage() {
           <form onSubmit={addGoal} className="space-y-3">
             <input className="input-shell w-full" placeholder="Goal name" value={goal.name} onChange={(event) => setGoal({ ...goal, name: event.target.value })} />
             <input className="input-shell w-full" type="number" min="0" placeholder="Target amount" value={goal.target_amount} onChange={(event) => setGoal({ ...goal, target_amount: event.target.value })} />
+            <label className="text-sm text-slate-300">Monthly contribution<input aria-label="Monthly contribution" className="input-shell mt-2 w-full" type="number" min="0" step="0.01" placeholder="0" value={goal.monthly_contribution} onChange={(event) => { const value = event.target.value; setGoal({ ...goal, monthly_contribution: value === '' ? '' : Math.max(0, Number(value)) }) }} /></label>
             <input className="input-shell w-full" type="date" value={goal.target_date} onChange={(event) => setGoal({ ...goal, target_date: event.target.value })} />
             <button className="btn-secondary inline-flex items-center gap-2" disabled={saving}><Plus className="h-4 w-4" />Add goal</button>
           </form>

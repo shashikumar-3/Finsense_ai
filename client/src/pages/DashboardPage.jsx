@@ -114,11 +114,14 @@ function DashboardPage() {
   const sectorAllocation = useMemo(() => buildSectorAllocation(items), [items])
   const signalPoints = useMemo(
     () =>
-      documents.map((document) => ({
-        month: shortSymbolLabel(document.symbol),
-        wealth: isCurrentNews(document.news) ? Number(((document.news?.hype_score || 0) * 100).toFixed(1)) : null,
-        confidence: Number((document.market?.rsi || 0).toFixed(1)),
-      })),
+      documents.map((document) => {
+        const rsi = Number(document.market?.rsi)
+        return {
+          month: shortSymbolLabel(document.symbol),
+          wealth: isCurrentNews(document.news) && Number.isFinite(Number(document.news?.hype_score)) ? Number((document.news.hype_score * 100).toFixed(1)) : null,
+          confidence: Number.isFinite(rsi) ? Number(rsi.toFixed(1)) : null,
+        }
+      }),
     [documents],
   )
 

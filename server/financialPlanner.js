@@ -71,10 +71,16 @@ function analyzeGoals(goals = [], projection, monthlySurplus = null) {
   return (Array.isArray(goals) ? goals : []).map((goal) => {
     const target = finite(goal.target_amount, 'Goal target', { min: 0 })
     const saved = finite(goal.current_amount || 0, 'Goal current amount', { min: 0 })
+    const goalMonthlyContribution = finite(goal.monthly_contribution || 0, 'Goal monthly contribution', { min: 0 })
     const months = Math.max(0, Math.ceil((new Date(goal.target_date).getTime() - Date.now()) / (30.4375 * 86400000)))
-    const monthly = months > 0 ? Math.max(0, (target - saved) / months) : target > saved ? Infinity : 0
-    const projected = projection?.points?.find((point) => point.year >= months / 12)?.nominal ?? saved
-    return { id: goal.id, name: goal.name, targetAmount: target, currentAmount: saved, monthsRemaining: months, requiredMonthlyContribution: Number.isFinite(monthly) ? monthly : null, projectedAmount: projected, status: projected >= target ? 'on_track' : 'shortfall', shortfall: Math.max(0, target - projected), monthlySurplus }
+    const horizonMonths = Math.max(0, Math.floor(Number(projection?.assumptions?.years || 0) * MONTHS_PER_YEAR))
+    if (months > horizonMonths) {
+      return { id: goal.id, name: goal.name, targetAmount: target, currentAmount: saved, monthsRemaining: months, goalMonthlyContribution, requiredMonthlyContribution: null, projectedAmount: null, status: 'beyond_horizon', shortfall: null, monthlySurplus }
+    }
+    const annualReturn = Number(projection?.assumptions?.annualReturnPercent ?? 0)
+    const projected = futureValue(saved, goalMonthlyContribution, annualReturn, months)
+    const monthly = months > 0 ? Math.max(0, (target - saved) / months - goalMonthlyContribution) : target > saved ? Infinity : 0
+    return { id: goal.id, name: goal.name, targetAmount: target, currentAmount: saved, monthsRemaining: months, goalMonthlyContribution, requiredMonthlyContribution: Number.isFinite(monthly) ? monthly : null, projectedAmount: projected, status: projected >= target ? 'on_track' : 'shortfall', shortfall: Math.max(0, target - projected), monthlySurplus }
   })
 }
 
@@ -85,6 +91,7 @@ function buildRiskAlerts({ cashFlow, emergencySavings = 0, essentialExpenses = 0
   if (cashFlow.income > 0 && debtPayments / cashFlow.income > 0.4) alerts.push({ id: 'debt-burden', severity: 'attention', title: 'Debt payments are a large share of income', reason: 'Debt payments exceed the configured 40% review threshold.', rule: 'debt payments / income > 0.40' })
   if (assumedReturn > 12) alerts.push({ id: 'high-return-assumption', severity: 'attention', title: 'Return assumption is unusually high', reason: 'Review the assumption; projections are not guaranteed.', rule: 'assumed annual return > 12%' })
   for (const goal of goals.filter((item) => item.status === 'shortfall')) alerts.push({ id: `goal-${goal.id}`, severity: 'attention', title: `Goal shortfall: ${goal.name}`, reason: `The current projection is below the target by ${goal.shortfall.toFixed(2)}.`, rule: 'projected amount < target amount' })
+  for (const goal of goals.filter((item) => item.status === 'beyond_horizon')) alerts.push({ id: `goal-${goal.id}`, severity: 'attention', title: `Goal beyond projection horizon: ${goal.name}`, reason: 'The target date is later than the saved household projection horizon, so no reliable projected amount was reported.', rule: 'target date > projection horizon' })
   return alerts
 }
 

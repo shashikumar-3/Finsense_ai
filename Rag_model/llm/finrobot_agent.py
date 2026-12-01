@@ -50,6 +50,663 @@ def _clean_article_summary(value: Any, headline: str = "") -> str:
     return text
 
 
+def _number_or_none(value: Any) -> float | None:
+    try:
+        number = float(value)
+        return number if number == number and abs(number) != float("inf") else None
+    except (TypeError, ValueError):
+        return None
+
+
+_PERCENT_FRACTION_FIELDS = {
+    "revenue_growth",
+    "earnings_growth",
+    "operating_margin",
+    "profit_margin",
+    "roe",
+    "roa",
+    "gross_margin",
+    "quarterly_revenue_growth",
+    "quarterly_earnings_growth",
+    "payout_ratio",
+}
+
+_PERCENT_POINT_FIELDS = {"dividend_yield", "debt_to_equity", "debt_to_equity_ratio"}
+
+_MULTIPLE_FIELDS = {
+    "pe_ratio",
+    "forward_pe",
+    "price_to_book",
+    "price_to_sales",
+    "ev_to_ebitda",
+    "ev_to_revenue",
+    "peg_ratio",
+    "interest_coverage",
+    "current_ratio",
+    "quick_ratio",
+    "beta",
+}
+
+_CURRENCY_FIELDS = {
+    "operating_cash_flow",
+    "free_cash_flow",
+    "market_cap",
+    "enterprise_value",
+    "revenue",
+    "net_income",
+    "total_debt",
+    "total_cash",
+}
+
+
+def _format_percent_fraction(value: Any, digits: int = 1) -> str | None:
+    number = _number_or_none(value)
+    return None if number is None else f"{number * 100:.{digits}f}%"
+
+
+def _format_percent_points(value: Any, digits: int = 1) -> str | None:
+    number = _number_or_none(value)
+    return None if number is None else f"{number:.{digits}f}%"
+
+
+def _format_multiple(value: Any, digits: int = 1) -> str | None:
+    number = _number_or_none(value)
+    return None if number is None else f"{number:.{digits}f}x"
+
+
+def _format_debt_to_equity(value: Any) -> str | None:
+    number = _number_or_none(value)
+    if number is None:
+        return None
+    # Yahoo Finance reports debtToEquity as a percentage: 96.86 means 0.9686x
+    # shareholders' equity. Showing the raw number as a plain ratio would
+    # overstate leverage by a factor of 100.
+    return f"{number:.1f}% ({number / 100:.2f}x equity)"
+
+
+def _format_currency_amount(value: Any, currency: Any = "INR") -> str | None:
+    number = _number_or_none(value)
+    if number is None:
+        return None
+    sign = "-" if number < 0 else ""
+    magnitude = abs(number)
+    if str(currency or "INR").upper() == "INR":
+        if magnitude >= 1e12:
+            return f"{sign}₹{magnitude / 1e12:.2f} lakh crore"
+        if magnitude >= 1e7:
+            return f"{sign}₹{magnitude / 1e7:,.0f} crore"
+        if magnitude >= 1e5:
+            return f"{sign}₹{magnitude / 1e5:.1f} lakh"
+        return f"{sign}₹{magnitude:,.0f}"
+    if magnitude >= 1e9:
+        return f"{sign}{currency} {magnitude / 1e9:.2f}B"
+    if magnitude >= 1e6:
+        return f"{sign}{currency} {magnitude / 1e6:.2f}M"
+    return f"{sign}{currency} {magnitude:,.0f}"
+
+
+def _format_fundamental_metric(key: str, value: Any, currency: Any = "INR") -> str | None:
+    if value is None:
+        return None
+    if key in _PERCENT_FRACTION_FIELDS:
+        return _format_percent_fraction(value)
+    if key in _PERCENT_POINT_FIELDS:
+        if key in {"debt_to_equity", "debt_to_equity_ratio"}:
+            return _format_debt_to_equity(value)
+        return _format_percent_points(value)
+    if key in _MULTIPLE_FIELDS:
+        return _format_multiple(value)
+    if key in _CURRENCY_FIELDS:
+        return _format_currency_amount(value, currency)
+    number = _number_or_none(value)
+    return f"{number:.2f}".rstrip("0").rstrip(".") if number is not None else str(value)
+
+
+def _fundamental_metric_notes(fundamentals: dict[str, Any]) -> dict[str, str]:
+    """Explain available metrics with correct units and practical meaning.
+
+    Ratio-style provider fields are fractions (0.115 = 11.5%), while Yahoo's
+    debtToEquity and dividendYield are already percentage points. Missing
+    values produce no note and are handled separately as explicit gaps.
+    """
+    currency = fundamentals.get("currency") or "INR"
+    notes: dict[str, str] = {}
+
+    revenue_growth = _number_or_none(fundamentals.get("revenue_growth"))
+    if revenue_growth is not None:
+        pct = revenue_growth * 100
+        if pct >= 15:
+            reading, effect = "favourable, with double-digit expansion", "This supports the fundamental score."
+        elif pct >= 5:
+            reading, effect = "moderately favourable", "This supports the fundamental score, though it is not strong enough on its own to offset weak technical evidence."
+        elif pct >= 0:
+            reading, effect = "soft, with growth barely positive", "This limits how much the fundamentals can lift the overall view."
+        else:
+            reading, effect = "concerning, because revenue is contracting", "This weighs on the fundamental score."
+        notes["revenue_growth"] = (
+            f"Revenue growth: {pct:.1f}% — {reading}. It measures how quickly the core top line is expanding before margins and one-offs. {effect}"
+        )
+
+    earnings_growth = _number_or_none(fundamentals.get("earnings_growth"))
+    if earnings_growth is not None:
+        pct = earnings_growth * 100
+        if pct >= 15:
+            reading, effect = "favourable", "This supports the fundamental score, although a low prior-year base can exaggerate the rate."
+        elif pct >= 5:
+            reading, effect = "moderately positive", "It helps the fundamental score but should be checked against margins and cash flow."
+        elif pct >= 0:
+            reading, effect = "weak", "It gives little support to the fundamental view."
+        else:
+            reading, effect = "concerning, because profit is falling", "It weighs on the fundamental score."
+        notes["earnings_growth"] = (
+            f"Earnings growth: {pct:.1f}% — {reading}. It measures whether profit is growing and can be distorted by a low prior-year base. {effect}"
+        )
+
+    operating_margin = _number_or_none(fundamentals.get("operating_margin"))
+    if operating_margin is not None:
+        pct = operating_margin * 100
+        if pct >= 20:
+            reading, effect = "strong", "This is a positive for the fundamental score."
+        elif pct >= 10:
+            reading, effect = "adequate", "It supports the fundamental score without providing a large buffer."
+        elif pct >= 0:
+            reading, effect = "thin, just below the 10% healthy reference used here", "Thin margins leave less room if input costs or selling prices move against the company."
+        else:
+            reading, effect = "negative", "This is a material concern for the fundamental view."
+        notes["operating_margin"] = (
+            f"Operating margin: {pct:.1f}% — {reading}. It measures how much operating profit the company keeps from each rupee of sales and reflects pricing power and cost control. {effect}"
+        )
+
+    profit_margin = _number_or_none(fundamentals.get("profit_margin"))
+    if profit_margin is not None:
+        pct = profit_margin * 100
+        if pct >= 10:
+            reading, effect = "healthy", "It supports the fundamental score."
+        elif pct >= 3:
+            reading, effect = "thin", "It leaves limited room for error after interest and tax."
+        else:
+            reading, effect = "very thin or negative", "It is a concern for earnings quality."
+        notes["profit_margin"] = (
+            f"Net profit margin: {pct:.1f}% — {reading}. It measures how much profit remains after all costs, interest, and tax. {effect}"
+        )
+
+    roe = _number_or_none(fundamentals.get("roe"))
+    if roe is not None:
+        pct = roe * 100
+        if pct >= 20:
+            reading, effect = "strong", "It supports the fundamental score."
+        elif pct >= 12:
+            reading, effect = "healthy", "It supports the fundamental score."
+        elif pct >= 0:
+            reading, effect = "modest and just below the 12% healthy reference used here", "It gives only mild support to the fundamental view."
+        else:
+            reading, effect = "negative, meaning the company is not earning a positive return on shareholder capital", "It weighs on the fundamental score."
+        notes["roe"] = (
+            f"ROE: {pct:.1f}% — {reading}. It measures profit generated on shareholders' equity, though high debt can flatter the ratio. {effect}"
+        )
+
+    debt_to_equity = _number_or_none(fundamentals.get("debt_to_equity"))
+    if debt_to_equity is not None:
+        ratio = debt_to_equity / 100
+        if debt_to_equity <= 50:
+            reading, effect = "conservative", "It supports the fundamental score."
+        elif debt_to_equity <= 100:
+            reading, effect = "moderate but close to one times equity", "It is a constraint rather than an immediate red flag; leverage raises sensitivity to interest rates and a downturn."
+        elif debt_to_equity <= 200:
+            reading, effect = "elevated", "It is a meaningful risk for the overall view."
+        else:
+            reading, effect = "high", "It is a major risk for the overall view."
+        notes["debt_to_equity"] = (
+            f"Debt/equity: {_format_debt_to_equity(debt_to_equity)} — {reading}. "
+            f"It measures borrowings relative to shareholders' equity; the provider reports it as a percentage, so "
+            f"{debt_to_equity:.1f}% equals about {ratio:.2f}x equity, not {debt_to_equity:.1f} times equity. {effect}"
+        )
+
+    pe_ratio = _number_or_none(fundamentals.get("pe_ratio"))
+    if pe_ratio is not None and pe_ratio > 0:
+        if pe_ratio < 12:
+            reading = "low relative to a broad 15–25x reference, although cyclical companies can look cheap before earnings fall"
+        elif pe_ratio < 20:
+            reading = "moderate"
+        elif pe_ratio < 30:
+            reading = "somewhat elevated"
+        else:
+            reading = "high and dependent on strong earnings growth to be justified"
+        notes["pe_ratio"] = (
+            f"Trailing P/E: {pe_ratio:.1f}x — {reading}. It measures how many rupees investors pay for each rupee of trailing earnings; "
+            "it is valuation context, not proof of business quality, and it changes how much margin of safety the fundamental view has."
+        )
+
+    interest_coverage = _number_or_none(fundamentals.get("interest_coverage"))
+    if interest_coverage is not None:
+        if interest_coverage >= 8:
+            reading = "comfortable"
+        elif interest_coverage >= 3:
+            reading = "adequate"
+        elif interest_coverage >= 1:
+            reading = "tight"
+        else:
+            reading = "insufficient to cover interest comfortably"
+        notes["interest_coverage"] = (
+            f"Interest coverage: {interest_coverage:.1f}x — {reading}. It measures how easily operating profit covers interest expense, "
+            "so it directly affects how much risk the debt creates."
+        )
+
+    operating_cash_flow = _number_or_none(fundamentals.get("operating_cash_flow"))
+    free_cash_flow = _number_or_none(fundamentals.get("free_cash_flow"))
+    if operating_cash_flow is not None and free_cash_flow is not None:
+        notes["cash_generation"] = (
+            f"Cash generation: operating cash flow {_format_currency_amount(operating_cash_flow, currency)} and "
+            f"free cash flow {_format_currency_amount(free_cash_flow, currency)} — positive operating cash flow supports the quality "
+            "of reported earnings, while free cash flow shows what remains after capital spending."
+        )
+
+    current_ratio = _number_or_none(fundamentals.get("current_ratio"))
+    if current_ratio is not None:
+        if current_ratio >= 1.5:
+            reading = "comfortable"
+        elif current_ratio >= 1:
+            reading = "adequate"
+        else:
+            reading = "below 1, meaning short-term liabilities exceed current assets"
+        notes["current_ratio"] = (
+            f"Current ratio: {current_ratio:.2f}x — {reading}. It measures short-term liquidity; "
+            "a reading below 1 is a liquidity constraint, not automatically a solvency event."
+        )
+
+    return notes
+
+
+def _fundamental_gaps(fundamentals: dict[str, Any]) -> list[str]:
+    gaps: list[str] = []
+    for key, label in (
+        ("revenue_growth", "Revenue growth"),
+        ("earnings_growth", "Earnings growth"),
+        ("operating_margin", "Operating margin"),
+        ("roe", "ROE"),
+        ("debt_to_equity", "Debt/equity"),
+        ("interest_coverage", "Interest coverage"),
+        ("pe_ratio", "Trailing P/E"),
+    ):
+        if fundamentals.get(key) is None:
+            gaps.append(f"{label} is unavailable from the provider and is not treated as zero or neutral.")
+    return gaps
+
+
+def _news_sentiment_from_component(news_component: dict[str, Any]) -> str | None:
+    values = news_component.get("values") or {}
+    for key in ("overall_sentiment", "sentiment"):
+        value = values.get(key)
+        if value not in (None, ""):
+            return str(value).strip().capitalize()
+    for evidence in news_component.get("evidence") or []:
+        match = re.search(r"(?:Current|Historical) sentiment:\s*([A-Za-z]+)", str(evidence))
+        if match:
+            return match.group(1).capitalize()
+    return None
+
+
+def _technical_notes(technical: dict[str, Any], market_facts: dict[str, Any]) -> list[str]:
+    notes: list[str] = []
+    price = _number_or_none(market_facts.get("price") or technical.get("close"))
+    trend = technical.get("trend") or market_facts.get("trend") or "Unknown"
+
+    if price is not None:
+        comparisons = []
+        for label, key in (("20-day average", "sma_20"), ("50-day average", "sma_50"), ("200-day average", "sma_200")):
+            moving_average = _number_or_none(technical.get(key))
+            if moving_average is not None:
+                position = "below" if price < moving_average else "above"
+                comparisons.append(f"{position} the {label} ({moving_average:.2f})")
+        if comparisons:
+            notes.append(
+                f"Trend: {trend} — the price at {price:.2f} is {'; '.join(comparisons)}. "
+                "This describes price structure, not a forecast."
+            )
+        else:
+            notes.append(f"Trend: {trend} — moving-average references were unavailable, so the trend label is the main signal.")
+    else:
+        notes.append(f"Trend: {trend} — the current price was unavailable, so price-versus-average checks could not be completed.")
+
+    rsi = _number_or_none(technical.get("rsi"))
+    if rsi is not None:
+        if rsi < 30:
+            reading = "oversold, which can precede a bounce but can also stay oversold in a continuing decline"
+        elif rsi < 50:
+            reading = "below the mid-point, indicating weak momentum"
+        elif rsi <= 70:
+            reading = "above the mid-point, indicating positive momentum"
+        else:
+            reading = "overbought, meaning momentum is stretched"
+        notes.append(f"RSI: {rsi:.1f} — {reading}. RSI measures recent momentum; one reading alone is not a trading signal.")
+
+    macd = technical.get("macd") or {}
+    histogram = _number_or_none(macd.get("histogram"))
+    if histogram is not None:
+        reading = "negative momentum, meaning the faster average is below the slower one" if histogram < 0 else "positive momentum"
+        notes.append(f"MACD histogram: {histogram:+.2f} — {reading}. A single histogram reading needs price confirmation.")
+
+    returns = []
+    for label, key in (("1 month", "return_1m_percent"), ("3 months", "return_3m_percent"), ("6 months", "return_6m_percent")):
+        value = _number_or_none(technical.get(key))
+        if value is not None:
+            returns.append(f"{label} {value:+.1f}%")
+    if returns:
+        notes.append(
+            f"Observed returns: {', '.join(returns)}. Comparing horizons shows whether the move is a short-term wobble or a persistent trend."
+        )
+
+    support = _number_or_none(technical.get("support_60_session"))
+    resistance = _number_or_none(technical.get("resistance_60_session"))
+    if support is not None or resistance is not None:
+        parts = []
+        if support is not None:
+            parts.append(f"support near {support:.2f}")
+        if resistance is not None:
+            parts.append(f"resistance near {resistance:.2f}")
+        notes.append(
+            f"Reference levels: {' and '.join(parts)} from the last 60 sessions. These are calculated zones, not guaranteed turning points."
+        )
+
+    volume = _number_or_none(technical.get("volume"))
+    volume_average = _number_or_none(technical.get("volume_average"))
+    if volume is not None and volume_average is not None and volume_average > 0:
+        ratio = volume / volume_average
+        confirmation = "supports" if ratio >= 1.2 else "does not clearly confirm" if ratio >= 0.9 else "does not confirm"
+        notes.append(
+            f"Volume: {volume:,.0f} versus a 20-session average of {volume_average:,.0f} ({ratio:.2f}x). "
+            f"Participation is {'above' if ratio >= 1.1 else 'below' if ratio <= 0.9 else 'near'} its recent norm and {confirmation} the price move."
+        )
+
+    return notes
+
+
+def _news_hype_notes(context: dict[str, Any]) -> list[str]:
+    notes: list[str] = []
+    status = context.get("news_status") or "unavailable"
+    sentiment = context.get("news_sentiment")
+    headlines = [item for item in (context.get("top_headlines") or []) if isinstance(item, dict) and item.get("headline")]
+
+    if status == "current":
+        if sentiment:
+            notes.append(
+                f"Current news sentiment: {sentiment}. This reflects the retrieved headlines only and is not proof of a durable catalyst."
+            )
+        else:
+            notes.append(
+                "Current news articles were retrieved but no directional sentiment was available; treat the news as context, not as a driver."
+            )
+        if len(headlines) == 1:
+            notes.append("News coverage is thin: only one validated article was available, so a single headline should not dominate the overall view.")
+        elif not headlines:
+            notes.append("No validated current headline content was available, even though the provider reported current coverage.")
+        else:
+            notes.append(f"News coverage contains {len(headlines)} validated articles; repeated or thin coverage can overstate how important a story is.")
+    elif status == "historical":
+        notes.append("Only historical news was available. It is not treated as current evidence for the outlook.")
+    else:
+        notes.append("Current news sentiment is unavailable. This reduces confidence and is not treated as neutral or zero.")
+
+    hype_score = _number_or_none(context.get("hype_score"))
+    category = context.get("hype_category")
+    if hype_score is not None:
+        label = category or "unclassified"
+        attention = (
+            "Elevated attention can amplify moves in either direction."
+            if hype_score >= 65
+            else "Ordinary attention means the current move is not being driven by a crowded speculative surge."
+        )
+        notes.append(
+            f"Hype: {hype_score:.1f}/100 ({label}) — hype is an attention heuristic built from price, volume, and news-frequency signals, "
+            f"not a sentiment score or a valuation. {attention}"
+        )
+    elif category:
+        notes.append(f"Hype: classification {category}, but no numerical score was available; do not treat it as a measured value.")
+    else:
+        notes.append("Hype is unavailable because the attention signals were insufficient; it is not treated as neutral.")
+
+    return notes
+
+
+def _interaction_notes(
+    components: dict[str, Any],
+    market_facts: dict[str, Any],
+    fundamentals: dict[str, Any],
+    news_status: str,
+    news_sentiment: str | None,
+    result: dict[str, Any],
+    forecast: dict[str, Any] | None,
+) -> list[str]:
+    notes: list[str] = []
+    fundamental_score = _component_score(components, "fundamentals")
+    technical_score = _component_score(components, "technical")
+    news_score = _component_score(components, "news")
+    hype_score = _component_score(components, "hype")
+    trend = market_facts.get("trend") or "Unknown"
+    classification = (result.get("comparison") or {}).get("classification")
+
+    if fundamental_score is not None and technical_score is not None:
+        if fundamental_score >= 65 and technical_score < 45:
+            notes.append(
+                f"The business evidence is stronger than the price trend: fundamentals score {fundamental_score:.1f}/100 while "
+                f"technicals score {technical_score:.1f}/100 and the recorded trend is {trend}. That is consistent with a market "
+                "pricing in cyclical or near-term pressure even though the reported business evidence is not weak."
+            )
+        elif technical_score >= 65 and fundamental_score < 45:
+            notes.append(
+                f"Price momentum is stronger than the business evidence: technicals score {technical_score:.1f}/100 while "
+                f"fundamentals score {fundamental_score:.1f}/100. This can reflect expectations of an improvement not yet visible "
+                "in reported figures; it is not fundamental confirmation."
+            )
+        elif fundamental_score >= 55 and technical_score < 50:
+            notes.append(
+                f"Fundamentals ({fundamental_score:.1f}/100) are more supportive than technicals ({technical_score:.1f}/100), "
+                "so the combined view is mixed rather than uniformly bullish or bearish."
+            )
+        elif technical_score >= 60 and fundamental_score < 50:
+            notes.append(
+                f"Technicals ({technical_score:.1f}/100) are more supportive than fundamentals ({fundamental_score:.1f}/100), "
+                "so the price trend is not confirmed by business quality."
+            )
+        else:
+            notes.append(
+                f"Fundamentals ({fundamental_score:.1f}/100) and technicals ({technical_score:.1f}/100) point broadly in the "
+                "same direction, which makes the combined reading more consistent."
+            )
+
+    if news_sentiment and fundamental_score is not None:
+        sentiment = news_sentiment.lower()
+        if sentiment == "positive" and fundamental_score < 55:
+            notes.append(
+                "Positive news sentiment is not supported by a similarly strong fundamental score, so the news may be a temporary "
+                "catalyst rather than evidence of a durable re-rating."
+            )
+        if sentiment == "negative" and fundamental_score >= 60:
+            notes.append(
+                "Negative news sentiment sits alongside relatively stronger fundamentals; that can reflect a temporary event or "
+                "expectations, but it still raises near-term uncertainty."
+            )
+
+    if news_status in {"unavailable", "historical"}:
+        notes.append(
+            "News evidence is unavailable or historical, so the combined view has lower confidence and news should not be read as neutral."
+        )
+
+    if hype_score is not None and fundamental_score is not None:
+        if hype_score >= 65 and fundamental_score < 50:
+            notes.append(
+                f"Attention ({hype_score:.1f}/100) exceeds demonstrated business strength ({fundamental_score:.1f}/100). "
+                "That is a hype-versus-reality warning, not evidence that the stock must fall."
+            )
+        elif hype_score < 45 and fundamental_score >= 60:
+            notes.append(
+                f"Business strength ({fundamental_score:.1f}/100) is higher than market attention ({hype_score:.1f}/100), "
+                "which suggests the stock is not currently crowded by speculative interest."
+            )
+
+    pe_ratio = _number_or_none(fundamentals.get("pe_ratio"))
+    if pe_ratio is not None and pe_ratio >= 30 and fundamental_score is not None and fundamental_score < 60:
+        notes.append(
+            f"The trailing P/E of {pe_ratio:.1f}x is elevated while the fundamental score is only {fundamental_score:.1f}/100, "
+            "so valuation leaves less margin for disappointment."
+        )
+
+    debt_to_equity = _number_or_none(fundamentals.get("debt_to_equity"))
+    if debt_to_equity is not None and debt_to_equity > 100:
+        notes.append(
+            f"Debt/equity of {_format_debt_to_equity(debt_to_equity)} is above one times equity, which adds balance-sheet "
+            "sensitivity to the overall assessment."
+        )
+
+    revenue_growth = _number_or_none(fundamentals.get("revenue_growth"))
+    earnings_growth = _number_or_none(fundamentals.get("earnings_growth"))
+    improving = (revenue_growth is not None and revenue_growth > 0) or (earnings_growth is not None and earnings_growth > 0)
+    if trend.lower() == "bearish" and improving:
+        notes.append(
+            "Revenue and/or earnings are still growing while the price trend is bearish. That can reflect valuation, cyclical "
+            "expectations, or a market focus on future risks; it does not by itself prove the business is deteriorating."
+        )
+
+    if forecast and forecast.get("base_change") is not None:
+        change = forecast["base_change"]
+        direction = "negative" if change < 0 else "positive" if change > 0 else "flat"
+        notes.append(
+            f"The weighted scenario signal is {direction} ({change:+.2f}% base change), and it follows directly from the "
+            "component scores rather than from a separate price model."
+        )
+
+    if classification:
+        notes.append(f"Deterministic classification: {classification}.")
+
+    if not notes:
+        notes.append(
+            "The available components do not point strongly in one direction; the assessment remains mixed, and missing evidence "
+            "is treated as a limitation rather than as neutral."
+        )
+    return notes
+
+
+_WORD_NUMBERS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+}
+
+
+def _intent_profile(query: str) -> dict[str, Any]:
+    """Classify only the response shape; evidence is always supplied separately."""
+    text = " ".join(str(query or "").lower().split())
+    horizon_match = re.search(
+        r"\b(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*[-\s]?\s*"
+        r"(day|days|week|weeks|month|months|year|years)\b",
+        text,
+    )
+    horizon = None
+    if horizon_match:
+        raw_number = horizon_match.group(1)
+        number = _WORD_NUMBERS.get(raw_number, raw_number)
+        unit = horizon_match.group(2).rstrip("s")
+        if str(number) != "1":
+            unit = f"{unit}s"
+        horizon = f"{number} {unit}"
+    return {
+        "horizon": horizon,
+        "forecast": bool(
+            re.search(
+                r"\b(forecast|predict(?:ed|ion)?|outlook|price target|could .*price|price .*after|rise or fall)\b",
+                text,
+            )
+            or horizon_match
+        ),
+        "comparison": bool(re.search(r"\b(compare|versus|vs\.?|against)\b", text)),
+        "bearish_case": bool(re.search(r"\b(bearish|bear)\b|\bdownside\b", text)),
+        "fundamentals": bool(re.search(r"\b(fundamental\w*|revenue|profit|margin|debt|cash flow|valuation|p/e|pe ratio|quarterly|result)\b", text)),
+        "technicals": bool(re.search(r"\b(technical\w*|rsi|macd|moving average|sma|ema|support|resistance|trend|bearish|bullish)\b", text)),
+        "news": bool(re.search(r"\b(news|headline|article|sentiment|hype|catalyst)\b", text)),
+        "risks": bool(re.search(r"\b(risk\w*|downside|concern\w*|why .*fall|bearish)\b", text)),
+        "macro": bool(re.search(r"\b(crude|inflation|interest rate|repo rate|currency|rupee|macro|sector)\b", text)),
+    }
+
+
+def _component_score(components: dict[str, Any], key: str) -> float | None:
+    return _number_or_none((components.get(key) or {}).get("score"))
+
+
+def _forecast_scenarios(price: float | None, components: dict[str, Any], market: dict[str, Any], horizon: str | None) -> dict[str, Any] | None:
+    """Create transparent sensitivity ranges from recorded component scores.
+
+    This intentionally is not a calibrated price model. It only produces ranges
+    when at least two independently available components and a current price exist.
+    The returned dictionary exposes every intermediate value so the reasoning
+    engine and the user-facing explanation can show reproducible arithmetic
+    rather than an unexplained target price.
+    """
+    if price is None or price <= 0:
+        return None
+    weights = {"fundamentals": 0.35, "technical": 0.30, "news": 0.20, "hype": 0.15}
+    available = [(key, _component_score(components, key), weight) for key, weight in weights.items()]
+    available = [(key, score, weight) for key, score, weight in available if score is not None]
+    if len(available) < 2:
+        return None
+    weight_total = sum(weight for _, _, weight in available)
+    signal = sum((score - 50.0) * weight for _, score, weight in available) / weight_total
+    observed_3m = _number_or_none(market.get("return_3m_percent"))
+    horizon_scale = 1.0
+    horizon_match = re.match(r"\s*(\d+)\s*(day|days|week|weeks|month|months|year|years)", str(horizon or ""), re.I)
+    if horizon_match:
+        amount = float(horizon_match.group(1))
+        unit = horizon_match.group(2).lower()
+        days = amount * (7 if unit.startswith("week") else 30 if unit.startswith("month") else 365 if unit.startswith("year") else 1)
+        horizon_scale = max(0.15, min(2.0, days / 180.0))
+    # The small history adjustment is capped so one volatile period cannot dominate.
+    history_adjustment = max(-4.0, min(4.0, (observed_3m or 0.0) * 0.15))
+    base_change = max(-15.0, min(15.0, (signal * 0.30 + history_adjustment) * horizon_scale))
+    spread = (8.0 + min(7.0, abs(observed_3m or 0.0) * 0.15)) * horizon_scale
+
+    contributions = [
+        {
+            "component": key,
+            "score": round(score, 2),
+            "weight": round(weight, 2),
+            "effective_weight": round(weight / weight_total, 3),
+            "signal_points": round((score - 50.0) * weight / weight_total, 2),
+        }
+        for key, score, weight in available
+    ]
+
+    def scenario(name: str, change: float) -> dict[str, Any]:
+        projected = price * (1 + change / 100)
+        return {"name": name, "change_percent": round(change, 2), "price": round(projected, 2)}
+
+    calculation = (
+        f"Available components: {', '.join(key for key, _, _ in available)}. "
+        f"Weighted signal = sum((score - 50) x weight) / sum(weight) = {signal:.2f}. "
+        f"Base change = (signal x 0.30 + history adjustment {history_adjustment:+.2f}) x horizon scale {horizon_scale:.2f} "
+        f"= {base_change:+.2f}%, bounded to ±15%. "
+        f"Scenario spread = 8% plus a capped volatility term = {spread:.2f}%. "
+        f"Projected price = current price x (1 + change% / 100)."
+    )
+
+    return {
+        "horizon": horizon or "requested horizon",
+        "coverage": [key for key, _, _ in available],
+        "weights": {key: weight for key, _, weight in available},
+        "signal": round(signal, 2),
+        "contributions": contributions,
+        "observed_3m_return_percent": observed_3m,
+        "history_adjustment": round(history_adjustment, 2),
+        "horizon_scale": round(horizon_scale, 2),
+        "base_change": round(base_change, 2),
+        "spread": round(spread, 2),
+        "scenarios": [
+            scenario("Bearish", base_change - spread),
+            scenario("Base", base_change),
+            scenario("Bullish", base_change + spread),
+        ],
+        "calculation": calculation,
+        "method": "A bounded heuristic sensitivity based on available component scores plus a capped observed three-month return adjustment; it is not a statistically calibrated forecast.",
+    }
+
+
 def build_agent_context(document: dict[str, Any], query: str) -> dict[str, Any]:
     raw_query = str(query or '').strip()
     latest_marker = 'Latest user question:'
@@ -74,9 +731,56 @@ def build_agent_context(document: dict[str, Any], query: str) -> dict[str, Any]:
             "macd": technical_values.get("macd"),
             "volume": technical_values.get("volume"),
             "volume_average": technical_values.get("volume_average"),
+            "return_1m_percent": technical_values.get("return_1m_percent"),
+            "return_3m_percent": technical_values.get("return_3m_percent"),
+            "return_6m_percent": technical_values.get("return_6m_percent"),
+            "support_60_session": technical_values.get("support_60_session"),
+            "resistance_60_session": technical_values.get("resistance_60_session"),
         }
+        fundamentals = (components.get("fundamentals") or {}).get("values") or {}
+        intent = _intent_profile(latest_query)
+        news_sentiment = _news_sentiment_from_component(news)
+        hype_category = (components.get("hype") or {}).get("category")
+        hype_score = _component_score(components, "hype")
+        forecast = _forecast_scenarios(
+            _number_or_none(market_facts.get("price")), components, market_facts, intent.get("horizon")
+        )
+        fundamental_notes_map = _fundamental_metric_notes(fundamentals)
+        fundamental_notes = [
+            fundamental_notes_map[key]
+            for key in (
+                "revenue_growth",
+                "earnings_growth",
+                "operating_margin",
+                "profit_margin",
+                "roe",
+                "debt_to_equity",
+                "pe_ratio",
+                "interest_coverage",
+                "cash_generation",
+                "current_ratio",
+            )
+            if key in fundamental_notes_map
+        ]
+        fundamental_gaps = _fundamental_gaps(fundamentals)
+        technical_notes = _technical_notes(technical_values, market_facts)
+        news_hype_notes = _news_hype_notes({
+            "news_status": news_status,
+            "news_sentiment": news_sentiment,
+            "top_headlines": articles,
+            "hype_score": hype_score,
+            "hype_category": hype_category,
+        })
+        interaction_notes = _interaction_notes(
+            components, market_facts, fundamentals, news_status, news_sentiment, result, forecast
+        )
+        comparison_strength = document.get("comparison_strength") or {}
+        comparison_components = comparison_strength.get("components") or {}
+        comparison_technical = (comparison_components.get("technical") or {}).get("values") or {}
+        comparison_fundamentals = (comparison_components.get("fundamentals") or {}).get("values") or {}
         return {
             "query": latest_query,
+            "intent": intent,
             "conversation_context": raw_query if raw_query != latest_query else None,
             "data_cot": [
                 f"Stock: {document.get('symbol')}",
@@ -85,22 +789,59 @@ def build_agent_context(document: dict[str, Any], query: str) -> dict[str, Any]:
                 f"Price: {_safe_number(market_facts.get('price'))}",
                 f"Trend: {market_facts.get('trend') or 'Unknown'}",
                 f"RSI: {_safe_number(market_facts.get('rsi'))}",
+                f"Observed 1-month return (%): {_safe_number(market_facts.get('return_1m_percent'))}",
+                f"Observed 3-month return (%): {_safe_number(market_facts.get('return_3m_percent'))}",
+                f"Observed 6-month return (%): {_safe_number(market_facts.get('return_6m_percent'))}",
+                f"Calculated 60-session support: {_safe_number(market_facts.get('support_60_session'))}",
+                f"Calculated 60-session resistance: {_safe_number(market_facts.get('resistance_60_session'))}",
+                f"Fundamental source: {fundamentals.get('data_source') or 'Unavailable'}",
+                f"Fundamental period: {fundamentals.get('period') or 'Unavailable'}",
                 f"Fundamental component: {json.dumps(components.get('fundamentals') or {}, ensure_ascii=False)}",
                 f"Technical component: {json.dumps(components.get('technical') or {}, ensure_ascii=False)}",
                 f"News status: {news_status}",
+                f"Current news sentiment: {news_sentiment or 'unavailable'}",
                 f"News component: {json.dumps(news, ensure_ascii=False)}",
                 f"Hype component: {json.dumps(components.get('hype') or {}, ensure_ascii=False)}",
+                f"Hype label: {hype_category or 'Unavailable'}",
+                f"Hype score: {hype_score if hype_score is not None else 'unavailable'}",
                 f"Recent event risk: {json.dumps(result.get('event_risk') or {}, ensure_ascii=False)}",
+                f"Comparison stock: {comparison_strength.get('symbol') or 'None'}",
+                f"Comparison overall score: {(comparison_strength.get('overall') or {}).get('score')}",
             ],
             "concept_cot": [
                 "Explain the deterministic component results; do not recalculate or invent scores.",
                 "Historical or unavailable news must not be described as current evidence.",
+                "Hype is an attention heuristic, not sentiment; never present an unavailable hype score as a measured value.",
                 "Do not provide guaranteed returns or personalized buy/sell instructions.",
             ],
             "thesis_cot": result.get("limitations") or [],
             "market_facts": market_facts,
             "strength_components": components,
             "strength_comparison": result.get("comparison") or {},
+            "fundamental_facts": fundamentals,
+            "fundamental_notes": fundamental_notes,
+            "fundamental_gaps": fundamental_gaps,
+            "technical_notes": technical_notes,
+            "news_hype_notes": news_hype_notes,
+            "interaction_notes": interaction_notes,
+            "news_sentiment": news_sentiment,
+            "news_status": news_status,
+            "hype_category": hype_category,
+            "hype_score": hype_score,
+            "forecast_scenarios": forecast,
+            "comparison_facts": {
+                "symbol": comparison_strength.get("symbol"),
+                "overall_score": (comparison_strength.get("overall") or {}).get("score"),
+                "fundamental_score": _component_score(comparison_components, "fundamentals"),
+                "technical_score": _component_score(comparison_components, "technical"),
+                "news_score": _component_score(comparison_components, "news"),
+                "hype_score": _component_score(comparison_components, "hype"),
+                "price": comparison_technical.get("price") or comparison_technical.get("close"),
+                "trend": comparison_technical.get("trend"),
+                "revenue_growth": comparison_fundamentals.get("revenue_growth"),
+                "debt_to_equity": comparison_fundamentals.get("debt_to_equity"),
+                "pe_ratio": comparison_fundamentals.get("pe_ratio"),
+            } if comparison_strength else None,
             "top_headlines": [
                 {**article, "news_status": news_status}
                 for article in articles[:5]
@@ -245,18 +986,50 @@ def build_agent_context(document: dict[str, Any], query: str) -> dict[str, Any]:
 
 
 def _build_prompt(context: dict[str, Any]) -> str:
+    interpretation_block: list[str] = []
+    if context.get("fundamental_notes"):
+        interpretation_block += ["Metric interpretation notes (already unit-normalized):"]
+        interpretation_block += [f"- {item}" for item in context["fundamental_notes"]]
+        interpretation_block.append("")
+    if context.get("fundamental_gaps"):
+        interpretation_block += ["Fundamental data gaps:"]
+        interpretation_block += [f"- {item}" for item in context["fundamental_gaps"]]
+        interpretation_block.append("")
+    if context.get("technical_notes"):
+        interpretation_block += ["Technical interpretation notes:"]
+        interpretation_block += [f"- {item}" for item in context["technical_notes"]]
+        interpretation_block.append("")
+    if context.get("news_hype_notes"):
+        interpretation_block += ["News and hype interpretation notes:"]
+        interpretation_block += [f"- {item}" for item in context["news_hype_notes"]]
+        interpretation_block.append("")
+    if context.get("interaction_notes"):
+        interpretation_block += ["Cross-factor interpretation notes:"]
+        interpretation_block += [f"- {item}" for item in context["interaction_notes"]]
+        interpretation_block.append("")
+
     return "\n".join(
         [
             "You are FinSense AI, a supervised financial decision-intelligence analyst.",
             "Use this FinRobot-style reasoning stack to answer the user's question.",
             "Write in plain text only.",
-            "Use short plain-text section labels such as Answer, Evidence, Risks, and Suggested next step.",
+            "Use short plain-text section labels such as Answer, Current snapshot, Fundamentals, Technicals, News and hype, Interpretation, Scenario sensitivity, Risks and limitations, Overall assessment, and Suggested next step.",
             "Use bullets for multiple facts. Keep each bullet short and put a blank line between sections.",
+            "Open with a direct one or two sentence answer to the latest question before explaining the evidence.",
             "Answer the latest question first. Use the prior conversation only to resolve follow-ups; never repeat a data dump.",
-            "Keep the answer compact and readable in 2 to 4 short paragraphs.",
+            "For a multi-factor, forecast, comparison, or risk question, use clear sections; for simple questions, answer concisely without forcing every section.",
+            "For a detailed stock analysis, lead with an executive conclusion: overall assessment, strongest positive factor, biggest concern, and what evidence to monitor next. Prioritise only 3–5 influential indicators and summarise the rest.",
+            "Interpret every metric instead of listing it. Never present a raw provider decimal as if its unit were obvious: fractions such as 0.115 mean 11.5%; debt/equity is reported as a percentage of equity, so 96.9% is about 0.97x equity, not 96.9 times; P/E is a multiple, not a percentage.",
+            "Hype is an attention heuristic, not sentiment or valuation. If the hype score is available, explain its category; if it is unavailable, say so instead of implying a neutral measured value.",
+            "Connect the factors: explain how fundamentals, technicals, news, and hype reinforce or contradict each other, and do not simply average them into a bullish or bearish verdict.",
+            "For a scenario range, explain each case using only the supplied fundamental, technical, and news evidence; distinguish current facts from conditional interpretation, state what evidence would weaken the case, and show the supplied arithmetic.",
+            "Do not invent catalysts, future improvements, price targets, article content, financial metrics, historical comparisons, or probabilities. A scenario range is permitted only when supplied forecast scenario data exists and must be called a heuristic sensitivity, not a prediction.",
+            "For a simple follow-up, answer only the requested point and keep it concise; do not regenerate the full analysis.",
+            "Never present missing or stale evidence as zero or neutral; state the limitation explicitly.",
             "End with one grounded Suggested next step based only on the supplied data. If a required metric is unavailable, say so and suggest what to check.",
             "",
             f"User question: {context.get('query')}",
+            f"Detected question intent: {json.dumps(context.get('intent') or {}, ensure_ascii=False)}",
             f"Prior conversation context: {context.get('conversation_context') or 'None'}",
             "",
             "Data-CoT:",
@@ -279,7 +1052,12 @@ def _build_prompt(context: dict[str, Any]) -> str:
                 if item.get("headline")
             ],
             "",
-            "Return a concise direct answer to the latest question, then explain the relevant evidence and finish with a practical suggested next step.",
+            f"Fundamental facts: {json.dumps(context.get('fundamental_facts') or {}, ensure_ascii=False)}",
+            *([""] + interpretation_block if interpretation_block else []),
+            f"Precomputed scenario sensitivity (may be null): {json.dumps(context.get('forecast_scenarios'), ensure_ascii=False)}",
+            f"Comparison facts (may be null): {json.dumps(context.get('comparison_facts'), ensure_ascii=False)}",
+            "",
+            "Return a direct answer to the latest question first, then explain the relevant, unit-correct evidence, connect the factors, and finish with a practical suggested next step.",
         ]
     )
 
@@ -332,8 +1110,319 @@ def _fallback_response(context: dict[str, Any]) -> str:
     is_strength_explanation = bool(strength_components) and any(
         term in query_lower for term in ("explain", "analysis", "overall", "score", "component")
     )
+    intent = context.get("intent") or _intent_profile(query)
+    forecast = context.get("forecast_scenarios")
+    fundamental_notes = context.get("fundamental_notes") or []
+    fundamental_gaps = context.get("fundamental_gaps") or []
+    technical_notes = context.get("technical_notes") or []
+    news_hype_notes = context.get("news_hype_notes") or []
+    interaction_notes = context.get("interaction_notes") or []
 
-    if is_strength_explanation:
+    def _bullets(items: list[str], fallback: str) -> str:
+        return "\n".join(f"- {item}" for item in items) if items else f"- {fallback}"
+
+    def _executive_conclusion() -> str:
+        scores = {
+            "fundamentals": _component_score(strength_components, "fundamentals"),
+            "technicals": _component_score(strength_components, "technical"),
+        }
+        available = [(name, score) for name, score in scores.items() if score is not None]
+        classification = (context.get("strength_comparison") or {}).get("classification")
+        overall = classification or "Mixed or incomplete evidence"
+        positive_candidates = [item for item in available if item[1] > 50]
+        positive = max(positive_candidates, key=lambda item: item[1]) if positive_candidates else None
+        concern = min(available, key=lambda item: item[1]) if available else None
+        labels = {"fundamentals": "fundamentals", "technicals": "technicals"}
+        positive_text = (
+            f"{labels[positive[0]]} lead at {positive[1]:.1f}/100"
+            if positive else (
+                f"no scored factor is clearly positive (highest is {max(available, key=lambda item: item[1])[1]:.1f}/100)"
+                if available else "no scored fundamental or technical factor is available"
+            )
+        )
+        concern_text = (
+            f"{labels[concern[0]]} are the main concern at {concern[1]:.1f}/100"
+            if concern else "the main concern cannot be ranked from the available scores"
+        )
+        if concern and concern[0] == "technicals" and technical_notes:
+            concern_text += f" ({technical_notes[0].split(' — ', 1)[0].rstrip('.')})"
+        if positive and positive[0] == "fundamentals" and fundamental_notes:
+            positive_text += f"; {fundamental_notes[0].split(' — ', 1)[0]}"
+
+        technical_values = (strength_components.get("technical") or {}).get("values") or {}
+        monitor = []
+        if technical_values.get("sma_20") is not None or technical_values.get("sma_50") is not None:
+            monitor.append("whether price structure improves relative to the supplied moving averages")
+        if context.get("news_status") != "current" or not headlines:
+            monitor.append("a refreshed dated news feed")
+        if fundamental_gaps:
+            monitor.append("the missing fundamental fields when verified data becomes available")
+        if not monitor:
+            monitor.append("whether the supplied fundamental and technical evidence changes")
+        return (
+            f"Executive conclusion\n- Overall: {overall}. Strongest positive: {positive_text}. "
+            f"Biggest concern: {concern_text}.\n"
+            f"- Monitor next: {'; '.join(monitor)}."
+        )
+
+    if intent.get("comparison"):
+        comparison = context.get("comparison_facts")
+        if not comparison or not comparison.get("symbol"):
+            answer = (
+                f"I can compare {stock} with another NSE stock, but I could not resolve a verified comparison symbol from this question. "
+                "Please name the peer by its NSE ticker or select it explicitly so I do not guess the company."
+            )
+            next_step = "Ask, for example, ‘Compare this stock with INFY’ after selecting the first stock."
+        else:
+            fundamentals = context.get("fundamental_facts") or {}
+
+            def _score(value: Any) -> str:
+                return f"{value:.1f}/100" if isinstance(value, (int, float)) else "unavailable"
+
+            rows = []
+            for label, primary, peer in (
+                ("Overall score", fields.get("Overall score"), comparison.get("overall_score")),
+                ("Fundamental score", _component_score(strength_components, "fundamentals"), comparison.get("fundamental_score")),
+                ("Technical score", _component_score(strength_components, "technical"), comparison.get("technical_score")),
+                ("News score", _component_score(strength_components, "news"), comparison.get("news_score")),
+                ("Hype score", _component_score(strength_components, "hype"), comparison.get("hype_score")),
+            ):
+                if primary is not None or peer is not None:
+                    rows.append(f"- {label}: {stock} {_score(primary)} | {comparison['symbol']} {_score(peer)}")
+            for label, key in (("Trend", "trend"),):
+                primary, peer = trend, comparison.get(key)
+                if primary is not None or peer is not None:
+                    rows.append(f"- {label}: {stock} {primary or 'unavailable'} | {comparison['symbol']} {peer or 'unavailable'}")
+            for label, key in (("Revenue growth", "revenue_growth"), ("Debt/equity", "debt_to_equity"), ("Trailing P/E", "pe_ratio")):
+                primary = _format_fundamental_metric(key, fundamentals.get(key)) or "unavailable"
+                peer = _format_fundamental_metric(key, comparison.get(key)) or "unavailable"
+                if fundamentals.get(key) is not None or comparison.get(key) is not None:
+                    rows.append(f"- {label}: {stock} {primary} | {comparison['symbol']} {peer}")
+            answer = (
+                f"Comparison: {stock} versus {comparison['symbol']}\n\n"
+                + "\n".join(rows)
+                + "\n\nInterpretation\n- This compares currently available evidence only. A higher heuristic score is not a price forecast or a buy recommendation; unavailable metrics are shown as unavailable and are not treated as equal."
+                "\n- Revenue growth and margins are fractions shown as percentages; debt/equity is a percentage of equity (for example 96.9% means about 0.97x equity); P/E is a multiple."
+            )
+            next_step = "Compare the latest reporting periods and dated news for both companies before preferring one over the other."
+    elif intent.get("forecast"):
+        fundamentals = context.get("fundamental_facts") or {}
+        technical = (strength_components.get("technical") or {}).get("values") or {}
+        component_lines = []
+        for label, key in (("Fundamentals", "fundamentals"), ("Technicals", "technical"), ("News and sentiment", "news"), ("Hype", "hype")):
+            score = _component_score(strength_components, key)
+            component_lines.append(f"- {label}: {f'{score:.1f}/100' if score is not None else 'unavailable'}")
+        if not forecast:
+            answer = (
+                f"I cannot produce a defensible scenario range for {stock} over {intent.get('horizon') or 'the requested horizon'} because a current price and at least two independent evidence components are required.\n\n"
+                "Available evidence\n" + "\n".join(component_lines) + "\n\n"
+                "Data limitations\n- I will not turn missing fundamentals, technicals, or current news into an arbitrary price target."
+            )
+            next_step = "Refresh the stock research data after the missing component becomes available, then ask for an updated scenario analysis."
+        else:
+            scenario_lines = "\n".join(
+                f"- {item['name']}: ₹{item['price']:.2f} ({item['change_percent']:+.2f}%)"
+                for item in forecast["scenarios"]
+            )
+            fundamentals = context.get("fundamental_facts") or {}
+            fundamental_metrics = []
+            for label, key in (
+                ("Revenue growth", "revenue_growth"),
+                ("Earnings growth", "earnings_growth"),
+                ("Operating margin", "operating_margin"),
+                ("Debt/equity", "debt_to_equity"),
+                ("Trailing P/E", "pe_ratio"),
+                ("ROE", "roe"),
+            ):
+                formatted = _format_fundamental_metric(key, fundamentals.get(key), fundamentals.get("currency"))
+                if formatted:
+                    fundamental_metrics.append(f"{label} {formatted}")
+            fundamental_summary = ", ".join(fundamental_metrics[:4]) or "key metrics unavailable"
+            other_fundamentals = ", ".join(fundamental_metrics[4:])
+
+            technical_score = _component_score(strength_components, "technical")
+            trend_evidence = []
+            if trend not in {"Unknown", "unavailable"}:
+                trend_evidence.append(f"trend {trend}")
+            if technical.get("sma_20") is not None and technical.get("sma_50") is not None:
+                trend_evidence.append(
+                    f"price {price} versus 20/50-day averages "
+                    f"{_safe_number(technical.get('sma_20'))}/{_safe_number(technical.get('sma_50'))}"
+                )
+            observed_return = _number_or_none(technical.get("return_3m_percent"))
+            if observed_return is not None:
+                trend_evidence.append(f"3-month return {observed_return:+.1f}%")
+            macd_histogram = _number_or_none((technical.get("macd") or {}).get("histogram"))
+            if macd_histogram is not None:
+                trend_evidence.append(f"MACD histogram {macd_histogram:+.2f}")
+            technical_summary = "; ".join(trend_evidence) or "technical details unavailable"
+
+            score_map = {
+                "fundamentals": _component_score(strength_components, "fundamentals"),
+                "technicals": technical_score,
+                "news": _component_score(strength_components, "news"),
+                "hype": _component_score(strength_components, "hype"),
+            }
+            component_lines = [
+                f"- {label}: {f'{score:.1f}/100' if score is not None else 'unavailable'}"
+                for label, score in score_map.items()
+            ]
+            news_status = context.get("news_status") or "unavailable"
+            news_label = (
+                "Historical news sentiment (not current)"
+                if news_status == "historical" else
+                "Current news sentiment"
+            )
+            news_score_text = (
+                f"{score_map['news']:.1f}/100"
+                if score_map["news"] is not None else "unavailable"
+            )
+            hype_score_text = (
+                f"{score_map['hype']:.1f}/100 ({context.get('hype_category') or 'category unavailable'})"
+                if score_map["hype"] is not None else "unavailable"
+            )
+            news_summary = (
+                f"{news_label}: {context.get('news_sentiment') or 'unavailable'}; status: {news_status}; "
+                f"validated headlines: {len(headlines)}; news score {news_score_text}; hype {hype_score_text}."
+            )
+            current_return = (
+                f" The observed 3-month return adjustment is {forecast['history_adjustment']:+.2f}%."
+                if forecast.get("observed_3m_return_percent") is not None else
+                " No observed 3-month return was available for the history adjustment."
+            )
+            unavailable_metrics = [
+                gap.split(" is unavailable", 1)[0]
+                for gap in fundamental_gaps
+            ]
+            fundamental_position = (
+                "support the upper band"
+                if score_map["fundamentals"] is not None and score_map["fundamentals"] > 50
+                else "do not support the upper band"
+            )
+            bearish_fundamental_role = (
+                "are a counterweight"
+                if score_map["fundamentals"] is not None and score_map["fundamentals"] > 50
+                else "do not offset the downside evidence"
+            )
+            news_detail = (
+                f"{news_label.lower()}: {context.get('news_sentiment') or 'unavailable'}"
+                + ("; no validated headlines" if not headlines else "")
+            )
+            cross_factor_notes = [
+                note for note in interaction_notes
+                if note.startswith((
+                    "The business evidence is stronger",
+                    "Price momentum is stronger",
+                    "Positive news sentiment is not supported",
+                    "Negative news sentiment sits alongside",
+                ))
+            ][:2]
+            scenario_detail = [
+                (
+                    f"- Bearish: {trend.lower()} trend"
+                    f"{f', {observed_return:+.1f}% three-month return' if observed_return is not None else ''} "
+                    f"and technicals {technical_score:.1f}/100 support the lower band; fundamentals "
+                    f"{score_map['fundamentals']:.1f}/100 {bearish_fundamental_role}; "
+                    f"news context is {news_detail}. "
+                    "It weakens if technical evidence improves."
+                    if score_map["fundamentals"] is not None else
+                    f"- Bearish: {trend.lower()} trend supports the lower band; fundamentals are unavailable. "
+                    "It weakens if technical evidence improves."
+                ),
+                (
+                    f"- Base: weighted component scores plus capped history adjustment.{current_return} "
+                    "Recalculate if these inputs change."
+                ),
+                (
+                    f"- Bullish: fundamentals ({score_map['fundamentals']:.1f}/100; {fundamental_metrics[0] if fundamental_metrics else 'metrics unavailable'}) "
+                    f"{fundamental_position}, while the {trend.lower()} trend and news context ({news_detail}) limit it. "
+                    f"No future improvement is assumed; it weakens if "
+                    "fundamentals deteriorate."
+                    if score_map["fundamentals"] is not None else
+                    f"- Bullish: this is the upper arithmetic band; fundamental evidence is unavailable and current trend is "
+                    f"{trend.lower()}. It weakens if technical evidence deteriorates."
+                ),
+            ]
+            calculation = forecast.get("calculation")
+            answer = (
+                f"{stock} — scenario outlook for {forecast['horizon']}\n\n"
+                + _executive_conclusion() + "\n\n"
+                "Current snapshot\n"
+                f"- Price used: {price} (timestamp: {market_facts.get('timestamp') or 'unavailable'}); "
+                f"fundamental reporting period: {fundamentals.get('period') or 'unavailable'}.\n"
+                "Fundamental context\n"
+                f"- Fundamentals ({score_map['fundamentals'] if score_map['fundamentals'] is not None else 'unavailable'}/100): {fundamental_summary}.\n"
+                + (f"- Other reported fundamentals: {other_fundamentals}.\n" if other_fundamentals else "")
+                + "Technical context\n"
+                + f"- Technicals ({technical_score if technical_score is not None else 'unavailable'}/100): {technical_summary}.\n"
+                + "News and hype\n"
+                + f"- {news_summary}\n"
+                + (
+                    "- Unavailable (not treated as zero or neutral): "
+                    + ", ".join(unavailable_metrics[:4]) + ".\n"
+                    if unavailable_metrics else ""
+                )
+                + (
+                    "\nInterpretation\n" + "\n".join(f"- {note}" for note in cross_factor_notes) + "\n"
+                    if cross_factor_notes else ""
+                )
+                + "\nScenario sensitivity\n" + scenario_lines + "\n" + "\n".join(scenario_detail) + "\n"
+                + (f"- Calculation: {calculation}\n" if calculation else "")
+                + f"- Method: {forecast['method']}\n\n"
+                "Risks and limitations\n"
+                "- Heuristic sensitivity, not a promised return or probability; stale/missing evidence is not neutral and no new catalyst is assumed."
+            )
+            next_step = "Use the scenario range to frame research, then re-check the next results release, current news, and technical confirmation before making any decision."
+
+    elif intent.get("bearish_case") and strength_components:
+        technical = (strength_components.get("technical") or {}).get("values") or {}
+        fundamental_score = _component_score(strength_components, "fundamentals")
+        technical_score = _component_score(strength_components, "technical")
+        bearish_evidence = []
+        if technical.get("trend"):
+            bearish_evidence.append(f"trend {technical.get('trend')}")
+        close = _number_or_none(technical.get("close") or technical.get("price"))
+        for label, key in (("20-day average", "sma_20"), ("50-day average", "sma_50")):
+            average = _number_or_none(technical.get(key))
+            if close is not None and average is not None:
+                bearish_evidence.append(f"price {close:.2f} below {label} {average:.2f}" if close < average else f"price {close:.2f} above {label} {average:.2f}")
+        rsi_value = _number_or_none(technical.get("rsi"))
+        if rsi_value is not None:
+            bearish_evidence.append(f"RSI {rsi_value:.1f}")
+        histogram = _number_or_none((technical.get("macd") or {}).get("histogram"))
+        if histogram is not None:
+            bearish_evidence.append(f"MACD histogram {histogram:+.2f}")
+        observed_return = _number_or_none(technical.get("return_3m_percent"))
+        if observed_return is not None:
+            bearish_evidence.append(f"3-month return {observed_return:+.1f}%")
+        fundamentals = context.get("fundamental_facts") or {}
+        fundamental_summary = ", ".join(
+            f"{label} {_format_fundamental_metric(key, fundamentals.get(key), fundamentals.get('currency'))}"
+            for label, key in (("revenue growth", "revenue_growth"), ("operating margin", "operating_margin"))
+            if fundamentals.get(key) is not None
+        )
+        support = (
+            f"Fundamentals score {fundamental_score:.1f}/100"
+            if fundamental_score is not None else "fundamental score unavailable"
+        )
+        if fundamental_summary:
+            support += f" ({fundamental_summary})"
+        levels = []
+        if technical.get("support_60_session") is not None:
+            levels.append(f"calculated 60-session support near {_safe_number(technical.get('support_60_session'))}")
+        answer = (
+            f"Bearish case for {stock}\n\n"
+            f"- The downside evidence is technical: score {f'{technical_score:.1f}/100' if technical_score is not None else 'unavailable'}; "
+            f"{'; '.join(bearish_evidence) or 'technical indicators unavailable'}.\n"
+            f"- Counterweight: {support}. "
+            f"{'Current news is ' + str(context.get('news_sentiment')).lower() + ', but no validated headlines are available.' if not headlines else 'Use the dated headlines as context, not proof of a durable catalyst.'}\n"
+            f"- The bearish case would weaken if updated price structure and technical evidence improve"
+            f"{'; monitor ' + ' and '.join(levels) + ' as a reference zone, not a guaranteed floor' if levels else ''}.\n"
+            "- This is a conditional scenario, not a prediction."
+        )
+        next_step = "Monitor the supplied trend and reference levels alongside the next verified fundamentals and dated news update."
+
+    elif is_strength_explanation:
         fundamentals = strength_components.get("fundamentals") or {}
         technical = strength_components.get("technical") or {}
         news_component = strength_components.get("news") or {}
@@ -341,38 +1430,72 @@ def _fallback_response(context: dict[str, Any]) -> str:
         fundamental_values = fundamentals.get("values") or {}
         technical_values = technical.get("values") or {}
         news_values = news_component.get("values") or {}
-        comparison = context.get("strength_comparison") or {}
+        fundamental_score = _component_score(strength_components, "fundamentals")
+        technical_score = _component_score(strength_components, "technical")
+        fundamental_metrics = []
+        for label, key in (
+            ("Revenue growth", "revenue_growth"),
+            ("Earnings growth", "earnings_growth"),
+            ("Operating margin", "operating_margin"),
+            ("Debt/equity", "debt_to_equity"),
+            ("Trailing P/E", "pe_ratio"),
+        ):
+            formatted = _format_fundamental_metric(key, fundamental_values.get(key), fundamental_values.get("currency"))
+            if formatted:
+                fundamental_metrics.append(f"{label} {formatted}")
+        tech_brief = []
+        if technical_values.get("trend"):
+            tech_brief.append(f"trend {technical_values['trend']}")
+        if technical_values.get("rsi") is not None:
+            tech_brief.append(f"RSI {_safe_number(technical_values.get('rsi'))}")
+        if technical_values.get("sma_20") is not None and technical_values.get("sma_50") is not None:
+            tech_brief.append(
+                f"price {_safe_number(technical_values.get('close'))} vs 20/50-day averages "
+                f"{_safe_number(technical_values.get('sma_20'))}/{_safe_number(technical_values.get('sma_50'))}"
+            )
+        news_status = news_values.get("status") or "unavailable"
+        news_line = (
+            f"News {news_status}; sentiment {fields.get('Current news sentiment', 'Unavailable')}; "
+            f"{len(headlines)} validated headlines."
+        )
+        hype_line = (
+            f"Hype {hype.get('score')}/100 ({hype.get('category') or 'category unavailable'}); "
+            "this measures attention, not sentiment."
+            if hype.get("score") is not None else "Hype unavailable; it is not treated as neutral."
+        )
         evidence = []
-        if fundamentals.get("score") is not None:
-            evidence.append(f"- Score: {fundamentals['score']}/100")
-        for label, key in (("Sector", "sector"), ("Reporting period", "period"), ("Revenue growth", "revenue_growth"), ("Profit margin", "profit_margin"), ("ROE", "roe")):
-            if fundamental_values.get(key) not in (None, ""):
-                evidence.append(f"- {label}: {fundamental_values[key]}")
-        technical_evidence = []
-        if technical.get("score") is not None:
-            technical_evidence.append(f"- Score: {technical['score']}/100")
-        for label, key in (("Price", "close"), ("Trend", "trend"), ("RSI", "rsi"), ("SMA 20", "sma_20"), ("SMA 50", "sma_50"), ("SMA 200", "sma_200")):
-            if technical_values.get(key) not in (None, ""):
-                technical_evidence.append(f"- {label}: {technical_values[key]}")
-        news_evidence = [
-            f"- Score: {news_component.get('score')}/100" if news_component.get("score") is not None else "- Score: unavailable",
-            f"- Status: {news_values.get('status') or 'unavailable'}",
-            f"- Sentiment: {fields.get('Current news sentiment', 'Unavailable')}",
-            f"- Articles: {len(headlines)}",
+        if fundamental_score is not None:
+            evidence.append(
+                f"- Fundamentals {fundamental_score:.1f}/100 (period {fundamental_values.get('period') or 'unavailable'}): "
+                f"{', '.join(fundamental_metrics[:4]) or 'detailed metrics unavailable'}."
+            )
+            if len(fundamental_metrics) > 4:
+                evidence.append(f"- Other reported fundamentals: {', '.join(fundamental_metrics[4:])}.")
+        else:
+            evidence.append("- Fundamentals: score and detailed metrics unavailable.")
+        evidence.append(
+            f"- Technicals {technical_score:.1f}/100: {'; '.join(tech_brief) or 'technical details unavailable'}."
+            if technical_score is not None else
+            f"- Technicals: {'; '.join(tech_brief) or 'score and technical details unavailable'}."
+        )
+        evidence.append(f"- {news_line}")
+        evidence.append(f"- {hype_line}")
+        unavailable_metrics = [
+            gap.split(" is unavailable", 1)[0]
+            for gap in fundamental_gaps
         ]
-        hype_evidence = [f"- Score: {hype.get('score')}/100"] if hype.get("score") is not None else ["- Score: unavailable"]
         answer = (
             f"Analysis for {stock}\n\n"
-            f"Overall view\n- {recommendation}\n- Weighted score: {fields.get('Overall score', 'Unavailable')}/100\n"
-            f"- Components used: {', '.join(key for key, value in strength_components.items() if value.get('score') is not None) or 'none'}\n\n"
-            "Fundamental evidence\n" + "\n".join(evidence or ["- Fundamental details are unavailable."]) + "\n\n"
-            "Technical evidence\n" + "\n".join(technical_evidence or ["- Technical details are unavailable."]) + "\n\n"
-            "News and sentiment\n" + "\n".join(news_evidence) + "\n\n"
-            "Hype and attention\n" + "\n".join(hype_evidence) + "\n\n"
-            f"Interpretation\n- {comparison.get('classification') or 'The components provide mixed or incomplete evidence.'}\n"
-            "- Scores summarize available evidence; they are not probabilities or guaranteed returns."
+            + _executive_conclusion() + "\n\n"
+            "Prioritised evidence\n" + "\n".join(evidence) + "\n"
+            + (
+                "\nUnavailable (not treated as zero or neutral): "
+                + ", ".join(unavailable_metrics[:4]) + ".\n"
+                if unavailable_metrics else ""
+            )
+            + "\nScores summarise available evidence; they are not probabilities or guaranteed returns."
         )
-        next_step = "Review the dated headlines and the latest reporting-period fundamentals together; treat unavailable or historical fields as limitations rather than assumptions."
+        next_step = "Track whether price structure confirms the stronger evidence, and refresh fundamentals and dated news when updated data is available."
     elif is_short_term:
         price_value = market_facts.get("price")
         try:
@@ -485,6 +1608,115 @@ def _fallback_response(context: dict[str, Any]) -> str:
                 rendered.append(f"{index}. {detail}")
             answer = f"I found {len(headlines)} available article{'s' if len(headlines) != 1 else ''} for {stock}:\n" + "\n".join(rendered)
             next_step = "Ask about a specific headline, such as the first article, and I will separate the retrieved facts from the possible market interpretation."
+    elif strength_components and intent.get("fundamentals"):
+        fundamentals = context.get("fundamental_facts") or {}
+        score = _component_score(strength_components, "fundamentals")
+        metric_notes = _fundamental_metric_notes(fundamentals)
+        if "debt" in query_lower or "balance sheet" in query_lower:
+            requested_keys = ("debt_to_equity", "interest_coverage", "cash_generation")
+        elif "revenue" in query_lower:
+            requested_keys = ("revenue_growth", "quarterly_revenue_growth", "operating_margin")
+        elif "earning" in query_lower or "profit" in query_lower:
+            requested_keys = ("earnings_growth", "profit_margin", "operating_margin")
+        elif "margin" in query_lower:
+            requested_keys = ("operating_margin", "profit_margin", "gross_margin")
+        elif "valuation" in query_lower or "p/e" in query_lower or "pe ratio" in query_lower:
+            requested_keys = ("pe_ratio", "forward_pe", "price_to_book", "price_to_sales")
+        else:
+            requested_keys = (
+                "revenue_growth", "earnings_growth", "operating_margin", "profit_margin", "roe",
+                "debt_to_equity", "interest_coverage", "cash_generation", "pe_ratio",
+            )
+        selected_notes = [metric_notes[key] for key in requested_keys if key in metric_notes]
+        if not selected_notes:
+            selected_notes = [
+                f"{label} is unavailable from the provider and is not treated as zero or neutral."
+                for label, key in (
+                    ("Debt/equity", "debt_to_equity"),
+                    ("Interest coverage", "interest_coverage"),
+                    ("Revenue growth", "revenue_growth"),
+                    ("Earnings growth", "earnings_growth"),
+                    ("Operating margin", "operating_margin"),
+                    ("ROE", "roe"),
+                    ("Trailing P/E", "pe_ratio"),
+                )
+                if key in requested_keys and fundamentals.get(key) is None
+            ]
+        if not selected_notes:
+            selected_notes = [
+                f"{key}: {_format_fundamental_metric(key, fundamentals[key], fundamentals.get('currency'))}"
+                for key in requested_keys
+                if fundamentals.get(key) is not None
+            ]
+        gap_labels = {
+            "revenue_growth": "Revenue growth",
+            "earnings_growth": "Earnings growth",
+            "operating_margin": "Operating margin",
+            "profit_margin": "Net profit margin",
+            "roe": "ROE",
+            "debt_to_equity": "Debt/equity",
+            "interest_coverage": "Interest coverage",
+            "pe_ratio": "Trailing P/E",
+        }
+        requested_gaps = []
+        for key in (
+            "debt_to_equity", "interest_coverage", "revenue_growth", "earnings_growth",
+            "operating_margin", "profit_margin", "roe", "pe_ratio",
+        ):
+            if key not in requested_keys:
+                continue
+            requested_gaps.extend(
+                gap for gap in fundamental_gaps
+                if gap.startswith(f"{gap_labels.get(key, key)} ")
+            )
+        selected_notes.extend(requested_gaps[:3])
+        body = "\n".join(f"- {note}" for note in selected_notes[:4]) or "- The provider did not supply enough verified financial metrics for this question."
+        answer = (
+            f"{'Debt' if 'debt' in query_lower else 'Fundamental'} view for {stock}\n"
+            f"- Fundamental score: {f'{score:.1f}/100' if score is not None else 'unavailable'}; reporting period: {fundamentals.get('period') or 'unavailable'}.\n"
+            + body
+            + "\n- Missing figures remain unavailable; the score is not a forecast."
+        )
+        next_step = (
+            "Check debt and interest coverage in the latest verified statements."
+            if "debt" in query_lower or "balance sheet" in query_lower else
+            "Compare the requested figures with the prior reporting period before concluding that the trend has changed."
+        )
+    elif strength_components and intent.get("technicals"):
+        technical = (strength_components.get("technical") or {}).get("values") or {}
+        score = _component_score(strength_components, "technical")
+        body = _bullets(technical_notes, "Technical indicators are unavailable.")
+        answer = (
+            f"Technical view for {stock}\n\n"
+            f"- Technical evidence score: {f'{score:.1f}/100' if score is not None else 'unavailable'}.\n"
+            + body
+            + "\n\nInterpretation\n- Trend, momentum, moving averages, and volume should be read together. Support and resistance are calculated reference zones, not guaranteed turning points."
+        )
+        next_step = "Look for confirmation from price, volume, and MACD together rather than acting on RSI or one moving average alone."
+    elif strength_components and intent.get("news"):
+        answer = (
+            f"News and sentiment view for {stock}\n\n"
+            + _bullets(news_hype_notes, news_sentence)
+            + "\n\nInterpretation\n- News is evidence of current attention, not proof of a durable fundamental change; hype is an attention heuristic, not sentiment."
+        )
+        next_step = "Check the publication dates of the headlines and whether the reported developments are reflected in the next results release."
+    elif strength_components and intent.get("risks"):
+        fundamental_score = _component_score(strength_components, "fundamentals")
+        technical_score = _component_score(strength_components, "technical")
+        news_score = _component_score(strength_components, "news")
+        hype_score = _component_score(strength_components, "hype")
+        answer = (
+            f"Risk and evidence view for {stock}\n\n"
+            f"- Fundamentals: {f'{fundamental_score:.1f}/100' if fundamental_score is not None else 'unavailable'}.\n"
+            f"- Technicals: {f'{technical_score:.1f}/100' if technical_score is not None else 'unavailable'}; recorded trend: {trend}.\n"
+            f"- News: {f'{news_score:.1f}/100' if news_score is not None else 'unavailable'}; {news_sentence}\n"
+            f"- Hype: {f'{hype_score:.1f}/100' if hype_score is not None else 'unavailable'}; label: {context.get('hype_category') or 'Unavailable'}.\n\n"
+            "Interpretation\n" + _bullets(
+                interaction_notes,
+                "A positive headline does not override weak financial or technical evidence, and a weak chart does not by itself prove a business deterioration.",
+            )
+        )
+        next_step = "Review the dated article evidence and the next financial reporting period before treating sentiment as a durable catalyst."
     elif any(term in query_lower for term in ("risk", "danger", "concern", "downside")):
         answer = (
             f"The main near-term risk for {stock} is that its {trend_text} setup can remain weak; "
@@ -750,6 +1982,25 @@ def _call_ollama(prompt: str) -> str:
     return response.json().get("response", "").strip()
 
 
+def _validate_answer_consistency(answer: str, context: dict[str, Any]) -> tuple[bool, str]:
+    """Catch clear contradictions between a generated answer and the evidence.
+
+    This is intentionally narrow. It only flags the exact inconsistency classes
+    observed in production (available hype or news sentiment described as
+    unavailable) and never attempts to parse every number, because the
+    deterministic fallback is already internally consistent and arithmetic is
+    validated in the context itself.
+    """
+    text = " ".join((answer or "").lower().split())
+    if context.get("hype_score") is not None and context.get("hype_category"):
+        if "hype classification: unavailable" in text or "hype is unavailable" in text:
+            return False, "hype described as unavailable although a score and category exist"
+    if context.get("news_sentiment") and context.get("news_status") == "current":
+        if "news sentiment is unknown" in text or "news sentiment: unknown" in text:
+            return False, "news sentiment described as unknown although current evidence exists"
+    return True, ""
+
+
 def generate_finrobot_response(
     document: dict[str, Any],
     query: str,
@@ -792,8 +2043,8 @@ def generate_finrobot_response(
             model = "deterministic"
 
         # -------------------------------------------------------------
-        # DO NOT silently replace Gemini output.
-        # Just warn us if the response is too short.
+        # Warn about short Gemini output, and replace any generated answer
+        # that directly contradicts the deterministic evidence.
         # -------------------------------------------------------------
         if provider == "gemini" and not _is_usable_answer(answer):
             print(
@@ -801,6 +2052,17 @@ def generate_finrobot_response(
                 f"{len(answer)} characters",
                 file=sys.stderr,
             )
+
+        if provider in {"gemini", "openai", "openai-compatible", "groq", "together", "ollama"}:
+            consistent, reason = _validate_answer_consistency(answer, context)
+            if not consistent:
+                print(
+                    f"[LLM VALIDATION] Replacing inconsistent generated answer: {reason}",
+                    file=sys.stderr,
+                )
+                answer = _fallback_response(context)
+                provider = "fallback"
+                model = "deterministic-validated"
 
     except Exception as error:
         answer = _fallback_response(context)

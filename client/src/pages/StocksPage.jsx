@@ -181,7 +181,8 @@ function StocksPage() {
 
           mergeIntelligenceItems(batchItems.filter((item) => item?.document))
         }
-      } catch {
+      } catch (error) {
+        if (import.meta.env.DEV) console.debug('Stock intelligence hydration unavailable:', error?.message || error)
       } finally {
         requestedSymbols.forEach((symbol) => {
           if (intelligenceInFlightRef.current.get(symbol) === requestToken) {

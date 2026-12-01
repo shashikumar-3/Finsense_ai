@@ -88,13 +88,28 @@ function formatAnalystAnswer(answer) {
   if (!answer) return ''
   return String(answer)
     .replace(/\*\*(.*?)\*\*/g, '$1')
-    .replace(/^###?\s+/gm, '')
-    .replace(/^(View|Evidence|Risks|Next action)\s*:\s*/gim, '')
+    .replace(/^#{1,3}\s+/gm, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
 }
 
+function AnalystResponse({ content }) {
+  const lines = formatAnalystAnswer(content).split('\n')
+  const sectionTitles = /^(answer|current snapshot|evidence coverage|fundamental (view|context|evidence)|technical (view|context|evidence)|news( and hype| and sentiment)?|hype( and attention)?|scenario (sensitivity|analysis)|risks?( and limitations)?|overall (view|assessment)|interpretation|data limitations|suggested next step|comparison)/i
+  return <div className="mt-2 space-y-2 text-sm leading-7 text-white">
+    {lines.map((rawLine, index) => {
+      const line = rawLine.trim()
+      if (!line) return <div key={`gap-${index}`} className="h-1" />
+      if (sectionTitles.test(line.replace(/:$/, ''))) return <h3 key={index} className="pt-2 text-sm font-semibold text-cyan">{line.replace(/:$/, '')}</h3>
+      if (/^(?:[-•]|\d+\.)\s+/.test(line)) return <p key={index} className="pl-3 text-slate-100">{line}</p>
+      return <p key={index} className="text-slate-100">{line}</p>
+    })}
+  </div>
+}
+
 const QUICK_QUESTIONS = [
+  'Give me a complete multi-factor analysis of this stock.',
+  'What are the bearish, base, and bullish scenarios over the next 6 months?',
   'Is this a short-term buy or should I wait?',
   'What are the key risks right now?',
   'What does the news sentiment say about this stock?',
@@ -594,7 +609,7 @@ function StockDetailPage() {
               {agentMessages.map((message, index) => (
                 <div key={`${message.role}-${index}`} className={`rounded-[22px] border p-4 ${message.role === 'user' ? 'ml-8 border-cyan/20 bg-cyan/10' : 'mr-8 border-white/10 bg-white/[0.04]'}`}>
                   <p className="text-xs uppercase tracking-[0.16em] text-slate-400">{message.role === 'user' ? 'You' : 'AI analyst'}</p>
-                  <p className="mt-2 whitespace-pre-wrap text-sm leading-7 text-white">{message.content}</p>
+                  <AnalystResponse content={message.content} />
                 </div>
               ))}
             </div>
@@ -604,7 +619,7 @@ function StockDetailPage() {
           ) : !agentMessages.length && agentResponse?.answer ? (
             <div className="rounded-[24px] border border-cyan/20 bg-cyan/10 p-5">
               <p className="text-xs uppercase tracking-[0.2em] text-cyan">Response</p>
-              <div className="mt-3 whitespace-pre-wrap text-sm leading-7 text-white">{formatAnalystAnswer(agentResponse.answer)}</div>
+              <AnalystResponse content={agentResponse.answer} />
             </div>
           ) : null}
           {agentMessages.length ? <button type="button" className="btn-secondary !px-3 !py-2 text-xs" onClick={clearAnalystConversation}>Start new conversation</button> : null}

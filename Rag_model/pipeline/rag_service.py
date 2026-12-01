@@ -3,33 +3,77 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import math
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+PIPELINE_ROOT = Path(__file__).resolve().parent
+RAG_ROOT = PIPELINE_ROOT.parent
+for _module_root in (PIPELINE_ROOT, RAG_ROOT):
+    if str(_module_root) not in sys.path:
+        sys.path.insert(0, str(_module_root))
+
 try:
-    from .build_documents import build_universe_documents, resolve_symbol_selection
-    from .embed_store import get_store_stats, upsert_documents
-    from .retrieve import get_stock, search_by_text_filters
     from ..analysis.strength_analyzer import analyze_strength
     from ..llm.finrobot_agent import generate_finrobot_response
 except ImportError:
-    import sys
-
-    PIPELINE_ROOT = Path(__file__).resolve().parent
-    RAG_ROOT = PIPELINE_ROOT.parent
-    if str(PIPELINE_ROOT) not in sys.path:
-        sys.path.insert(0, str(PIPELINE_ROOT))
-    if str(RAG_ROOT) not in sys.path:
-        sys.path.insert(0, str(RAG_ROOT))
-
-    from build_documents import build_universe_documents, resolve_symbol_selection
-    from embed_store import get_store_stats, upsert_documents
-    from retrieve import get_stock, search_by_text_filters
     from analysis.strength_analyzer import analyze_strength
     from llm.finrobot_agent import generate_finrobot_response
+
+
+def _pipeline_module(name: str):
+    """Import store modules lazily so chat does not pay for ChromaDB startup."""
+    try:
+        return importlib.import_module(f".{name}", __package__)
+    except (ImportError, TypeError):
+        return importlib.import_module(name)
+
+
+def build_universe_documents(*args: Any, **kwargs: Any) -> Any:
+    return _pipeline_module("build_documents").build_universe_documents(*args, **kwargs)
+
+
+def resolve_symbol_selection(*args: Any, **kwargs: Any) -> Any:
+    return _pipeline_module("build_documents").resolve_symbol_selection(*args, **kwargs)
+
+
+def upsert_documents(*args: Any, **kwargs: Any) -> Any:
+    return _pipeline_module("embed_store").upsert_documents(*args, **kwargs)
+
+
+def get_store_stats(*args: Any, **kwargs: Any) -> Any:
+    return _pipeline_module("embed_store").get_store_stats(*args, **kwargs)
+
+
+def get_stock(*args: Any, **kwargs: Any) -> Any:
+    return _pipeline_module("retrieve").get_stock(*args, **kwargs)
+
+
+def search_by_text_filters(*args: Any, **kwargs: Any) -> Any:
+    return _pipeline_module("retrieve").search_by_text_filters(*args, **kwargs)
+
+
+def _analyze_symbols(symbols: list[str], include_news: bool = True) -> dict[str, dict[str, Any]]:
+    """Run one analysis per distinct symbol, in parallel when comparing."""
+    unique: list[str] = []
+    for symbol in symbols:
+        cleaned = (symbol or "").strip()
+        if cleaned and cleaned not in unique:
+            unique.append(cleaned)
+    if not unique:
+        return {}
+    if len(unique) == 1:
+        return {unique[0]: analyze_strength(unique[0], include_news=include_news)}
+    with ThreadPoolExecutor(max_workers=len(unique)) as pool:
+        futures = {
+            symbol: pool.submit(analyze_strength, symbol, include_news)
+            for symbol in unique
+        }
+        return {symbol: future.result() for symbol, future in futures.items()}
 
 
 def refresh_universe(
@@ -141,6 +185,7 @@ def parse_args() -> argparse.Namespace:
     response_parser.add_argument("--refresh", action="store_true")
     response_parser.add_argument("--skip-news", action="store_true")
     response_parser.add_argument("--cached-only", action="store_true")
+    response_parser.add_argument("--compare-symbol", default="", help="Optional NSE peer symbol for a grounded comparison")
     response_parser.add_argument("--fast", action="store_true", help="Return a local, data-grounded answer without an LLM call.")
 
     portfolio_parser = subparsers.add_parser("portfolio", help="Generate an explanation from validated portfolio facts.")
@@ -220,14 +265,39 @@ def main() -> None:
         return
 
     if args.command == "respond":
-        item = get_stock(
-            args.symbol,
-            refresh=args.refresh,
+        # The strength engine already retrieves verified market, fundamental,
+        # technical, and news evidence. Reusing it avoids a second network
+        # round-trip through the cached market document and keeps chat latency
+        # bounded by the slowest provider instead of the sum of all providers.
+        analyses = _analyze_symbols(
+            [args.symbol, args.compare_symbol],
             include_news=not args.skip_news,
-            cached_only=args.cached_only,
+        )
+        strength = analyses.get((args.symbol or "").strip())
+        if strength is None:
+            raise ValueError("A stock symbol is required for analysis.")
+        comparison_strength = (
+            analyses.get((args.compare_symbol or "").strip())
+            if args.compare_symbol
+            else None
         )
 
-        document = item.get("document") or item
+        components = strength.get("components") or {}
+        fundamental_values = (components.get("fundamentals") or {}).get("values") or {}
+        technical_values = (components.get("technical") or {}).get("values") or {}
+        document = {
+            "type": "strength",
+            "symbol": strength.get("symbol") or args.symbol,
+            "company_name": fundamental_values.get("company_name") or args.symbol,
+            "strength": strength,
+            "comparison_strength": comparison_strength,
+            "source_metadata": {
+                "market_updated_at": technical_values.get("date"),
+                "fundamentals_retrieved_at": fundamental_values.get("retrieved_at"),
+                "analysis_generated_at": strength.get("generated_at"),
+                "cached_document": False,
+            },
+        }
         result = {
             "symbol": document.get("symbol") or args.symbol,
             "document": document,

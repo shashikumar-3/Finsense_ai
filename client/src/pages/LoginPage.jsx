@@ -59,10 +59,11 @@ function LoginPage() {
       <div>
         <p className="text-xs uppercase tracking-[0.28em] text-cyan">Account access</p>
         <h2 className="mt-3 font-display text-3xl text-white">Login</h2>
-        <p className="mt-3 text-sm leading-7 text-slate-400">
-          Demo account: <span className="text-slate-200">riya@finsense.ai</span> /{' '}
-          <span className="text-slate-200">demo12345</span>
-        </p>
+        {import.meta.env.DEV ? (
+          <p className="mt-3 text-sm leading-7 text-slate-400">
+            Development demo credentials are available only in the local development environment.
+          </p>
+        ) : null}
       </div>
 
       <form className="mt-8 space-y-5" onSubmit={handleSubmit}>

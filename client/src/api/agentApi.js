@@ -1,3 +1,5 @@
+import { supabase } from '../lib/supabase'
+
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000'
 
 async function parseJson(response) {
@@ -16,6 +18,10 @@ export async function fetchAgentResponse(
   question,
   { refresh = false, includeNews = true, fast = false, history = [], signal = null, timeoutMs = 95000 } = {},
 ) {
+  const { data, error: sessionError } = await supabase.auth.getSession()
+  const token = data?.session?.access_token
+  if (sessionError || !token) throw new Error('Authentication is required.')
+
   const controller = new AbortController()
   const timeoutId = setTimeout(() => {
     controller.abort(new Error('AI analyst request timed out. Please try again.'))
@@ -30,6 +36,7 @@ export async function fetchAgentResponse(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({
         symbol,

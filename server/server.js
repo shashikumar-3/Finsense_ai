@@ -18,6 +18,7 @@ const { execFile } = require('child_process')
 const { promisify } = require('util')
 const express = require('express')
 const cors = require('cors')
+const helmet = require('helmet')
 const axios = require('axios')
 const YahooFinance = require('yahoo-finance2').default
 const { OAuth2Client } = require('google-auth-library')
@@ -47,6 +48,8 @@ const execFileAsync = promisify(execFile)
 const app = express()
 const port = process.env.PORT || 5000
 const allowedOrigin = process.env.CLIENT_ORIGIN || 'http://localhost:5173'
+const isProduction = process.env.NODE_ENV === 'production'
+const productionHsts = helmet.hsts({ maxAge: 31536000, includeSubDomains: true, preload: false })
 const googleClientId = process.env.GOOGLE_CLIENT_ID
 const googleClient = new OAuth2Client(googleClientId)
 const yahooFinance = new YahooFinance({ suppressNotices: ['yahooSurvey'] })
@@ -76,6 +79,7 @@ const pythonExecutable = fs.existsSync(ragVenvPython) ? ragVenvPython : 'python'
 const agentResponseCache = new Map()
 const portfolioInsightCache = new Map()
 const marketResponseCache = new Map()
+const requestRateLimitCache = new Map()
 const intelligenceInFlight = new Map()
 let nseSymbolsCache = []
 let nseSymbolsFetchedAt = 0
@@ -91,12 +95,19 @@ const symbolRefreshConcurrency = Math.min(
   8,
 )
 const portfolioInsightTtlMs = Math.max(Number(process.env.PORTFOLIO_INSIGHT_TTL_MINUTES) || 5, 1) * 60 * 1000
+const cacheLimits = { agent: 500, portfolio: 100, market: 500 }
+const adminUserIds = new Set(
+  String(process.env.INTELLIGENCE_ADMIN_USER_IDS || process.env.ADMIN_USER_IDS || '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean),
+)
 
-const portfolioSupabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL
+const portfolioSupabaseUrl = process.env.SUPABASE_URL || (process.env.NODE_ENV === 'production' ? '' : process.env.VITE_SUPABASE_URL)
 const portfolioSupabaseKey =
   process.env.SUPABASE_PUBLISHABLE_KEY ||
   process.env.SUPABASE_ANON_KEY ||
-  process.env.VITE_SUPABASE_PUBLISHABLE_KEY
+  (process.env.NODE_ENV === 'production' ? '' : process.env.VITE_SUPABASE_PUBLISHABLE_KEY)
 const portfolioSupabaseProjectRef = (() => {
   try {
     return new URL(portfolioSupabaseUrl || '').hostname.split('.')[0]
@@ -108,12 +119,79 @@ const portfolioSupabaseEnabled = Boolean(
   portfolioSupabaseUrl && portfolioSupabaseKey,
 )
 
+if (process.env.NODE_ENV === 'production') {
+  const missingProductionConfig = [
+    ['SUPABASE_URL', portfolioSupabaseUrl],
+    ['SUPABASE_PUBLISHABLE_KEY or SUPABASE_ANON_KEY', portfolioSupabaseKey],
+    ['CLIENT_ORIGIN', process.env.CLIENT_ORIGIN],
+  ].filter(([, value]) => !value).map(([name]) => name)
+  if (missingProductionConfig.length) {
+    throw new Error(`Missing required production configuration: ${missingProductionConfig.join(', ')}`)
+  }
+}
+
 app.use(
   cors({
     origin: allowedOrigin,
   }),
 )
-app.use(express.json())
+app.disable('x-powered-by')
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      baseUri: ["'self'"],
+      frameAncestors: ["'none'"],
+      objectSrc: ["'none'"],
+      scriptSrc: ["'self'"],
+      styleSrc: ["'self'", "'unsafe-inline'"],
+      imgSrc: ["'self'", 'data:', 'https:'],
+      connectSrc: ["'self'", allowedOrigin, 'https://*.supabase.co', 'https://accounts.google.com'],
+    },
+  },
+  frameguard: { action: 'deny' },
+  referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+  hsts: false,
+}))
+app.use((req, res, next) => {
+  if (isProduction && req.secure) return productionHsts(req, res, next)
+  return next()
+})
+app.use(express.json({ limit: '256kb' }))
+
+function setBoundedCache(map, key, payload, ttlMs, maxEntries) {
+  if (!map.has(key) && map.size >= maxEntries) {
+    const oldest = [...map.entries()].sort((left, right) => (left[1]?.expiresAt || 0) - (right[1]?.expiresAt || 0))[0]
+    if (oldest) map.delete(oldest[0])
+  }
+  map.set(key, { payload, expiresAt: Date.now() + ttlMs })
+}
+
+function rateLimitKey(req, name) {
+  return `${name}:${getBearerToken(req) || req.ip || 'anonymous'}`
+}
+
+function enforceRateLimit(req, res, { name, windowMs = 60_000, max = 10 }) {
+  const key = rateLimitKey(req, name)
+  const now = Date.now()
+  for (const [entryKey, entry] of requestRateLimitCache) {
+    if (entry.expiresAt <= now) requestRateLimitCache.delete(entryKey)
+  }
+  if (requestRateLimitCache.size >= 2000 && !requestRateLimitCache.has(key)) {
+    const oldest = requestRateLimitCache.keys().next().value
+    if (oldest) requestRateLimitCache.delete(oldest)
+  }
+  const previous = requestRateLimitCache.get(key)
+  if (!previous || previous.expiresAt <= now) {
+    requestRateLimitCache.set(key, { count: 1, expiresAt: now + windowMs })
+    return false
+  }
+  previous.count += 1
+  if (previous.count <= max) return false
+  res.set('Retry-After', String(Math.ceil((previous.expiresAt - now) / 1000)))
+  res.status(429).json({ success: false, code: 'RATE_LIMITED', message: 'Too many expensive requests. Please try again later.' })
+  return true
+}
 
 app.get('/', (req, res) => {
   res.send('FinSense AI Backend Running')
@@ -280,7 +358,7 @@ function getCachedMarketResponse(key) {
 }
 
 function setCachedMarketResponse(key, payload, ttlMs) {
-  marketResponseCache.set(key, { payload, expiresAt: Date.now() + ttlMs })
+  setBoundedCache(marketResponseCache, key, payload, ttlMs, cacheLimits.market)
 }
 
 function extractJson(text) {
@@ -366,9 +444,24 @@ function appendArg(args, flag, value) {
   }
 }
 
-function buildAgentCacheKey({ symbol, query, updatedAt, model }) {
+function buildAgentCacheKey({ symbol, query, updatedAt, model, userId }) {
   const normalizedQuery = String(query || '').trim().replace(/\s+/g, ' ').toLowerCase()
-  return [symbol || '', normalizedQuery, updatedAt || '', model || ''].join('::')
+  return [userId || '', symbol || '', normalizedQuery, updatedAt || '', model || ''].join('::')
+}
+
+function resolveComparisonSymbol(question, primarySymbol, directory = []) {
+  const query = String(question || '').toUpperCase()
+  if (!/\b(COMPARE|VERSUS|VS\.?|AGAINST)\b/.test(query)) return ''
+  const primary = normalizeNseSymbol(primarySymbol)
+  for (const item of directory) {
+    const symbol = normalizeNseSymbol(item?.symbol || '')
+    if (!symbol || symbol === primary) continue
+    const base = symbol.replace(/\.NS$/, '')
+    if (new RegExp(`\\b${base.replace(/[.*+?^${}()|[\\]\\]/g, '\\$&')}\\b`).test(query)) return base
+    const company = String(item?.company_name || '').toUpperCase().replace(/\b(LIMITED|LTD\.?|INDIA)\b/g, '').replace(/[^A-Z0-9]+/g, ' ').trim()
+    if (company.length >= 4 && query.includes(company)) return base
+  }
+  return ''
 }
 
 function normalizeAgentHistory(history) {
@@ -398,10 +491,7 @@ function getCachedAgentResponse(cacheKey) {
 }
 
 function setCachedAgentResponse(cacheKey, payload) {
-  agentResponseCache.set(cacheKey, {
-    payload,
-    expiresAt: Date.now() + agentResponseTtlMs,
-  })
+  setBoundedCache(agentResponseCache, cacheKey, payload, agentResponseTtlMs, cacheLimits.agent)
 }
 
 function getBearerToken(req) {
@@ -434,6 +524,25 @@ async function getAuthorizedPortfolioClient(req) {
     throw authError
   }
   return { client, user: data.user }
+}
+
+async function getAuthorizedUser(req) {
+  if (!portfolioSupabaseEnabled) {
+    throw Object.assign(new Error('Authentication service is not configured.'), { status: 503 })
+  }
+  const token = getBearerToken(req)
+  if (!token) throw Object.assign(new Error('Authentication is required.'), { status: 401 })
+  const client = createClient(portfolioSupabaseUrl, portfolioSupabaseKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { headers: { Authorization: `Bearer ${token}` } },
+  })
+  const { data, error } = await client.auth.getUser(token)
+  if (error || !data?.user?.id) throw Object.assign(new Error('Authentication could not be verified.'), { status: 401 })
+  return { client, user: data.user }
+}
+
+function isAdminUser(user) {
+  return adminUserIds.has(user?.id) || ['admin', 'service_role'].includes(user?.app_metadata?.role)
 }
 
 async function resolveHistoricalTransactionPrice(symbol, executedAt) {
@@ -491,7 +600,7 @@ async function resolveHistoricalTransactionPrice(symbol, executedAt) {
 async function authorizePortfolio(req, portfolioId) {
   if (!/^[0-9a-f-]{36}$/i.test(String(portfolioId || ''))) throw Object.assign(new Error('A valid portfolio ID is required.'), { status: 400 })
   const { client, user } = await getAuthorizedPortfolioClient(req)
-  const { data: portfolio, error } = await client.from('portfolios').select('id,user_id,base_currency').eq('id', portfolioId).eq('user_id', user.id).maybeSingle()
+  const { data: portfolio, error } = await client.from('portfolios').select('id,user_id,name,base_currency').eq('id', portfolioId).eq('user_id', user.id).maybeSingle()
   if (error) throw error
   if (!portfolio) throw Object.assign(new Error('Portfolio not found.'), { status: 404 })
   return { client, user, portfolio }
@@ -507,10 +616,11 @@ async function savePortfolioTransaction(req, res, transactionId = '') {
     const currency = String(body.currency || portfolio.base_currency || 'INR').trim().toUpperCase()
     const transactionType = String(body.transaction_type || '').trim().toUpperCase()
     const quantity = Number(body.quantity)
+    const fees = body.fees === undefined || body.fees === null || body.fees === '' ? 0 : Number(body.fees)
     const executedAt = new Date(body.executed_at)
-    if (!symbol || exchange !== 'NSE' || !/^[A-Z]{3}$/.test(currency) || !['BUY', 'SELL'].includes(transactionType) || !Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(executedAt.getTime())) throw Object.assign(new Error('Symbol, NSE exchange, currency, transaction type, positive quantity, and a valid transaction timestamp are required.'), { status: 400 })
+    if (!symbol || exchange !== 'NSE' || !/^[A-Z]{3}$/.test(currency) || !['BUY', 'SELL'].includes(transactionType) || !Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(fees) || fees < 0 || !Number.isFinite(executedAt.getTime())) throw Object.assign(new Error('Symbol, NSE exchange, currency, transaction type, positive quantity, non-negative fees, and a valid transaction timestamp are required.'), { status: 400 })
     const resolved = await resolveHistoricalTransactionPrice(symbol, executedAt.toISOString())
-    const payload = { portfolio_id: portfolioId, symbol, exchange, currency, transaction_type: transactionType, quantity, unit_price: resolved.price, executed_at: executedAt.toISOString() }
+    const payload = { portfolio_id: portfolioId, symbol, exchange, currency, transaction_type: transactionType, quantity, unit_price: resolved.price, fees, executed_at: executedAt.toISOString() }
     const query = transactionId
       ? client.from('portfolio_transactions').update(payload).eq('id', transactionId).eq('portfolio_id', portfolioId).select('id,symbol,exchange,currency,transaction_type,quantity,unit_price,fees,executed_at').maybeSingle()
       : client.from('portfolio_transactions').insert(payload).select('id,symbol,exchange,currency,transaction_type,quantity,unit_price,fees,executed_at').single()
@@ -636,6 +746,11 @@ app.get('/api/strength/:symbol', async (req, res) => {
     if (!normalizedSymbol) {
       return res.status(400).json({ message: 'Stock symbol is required.' })
     }
+    if (enforceRateLimit(req, res, { name: 'strength', max: 30 })) return
+    if (toBoolean(req.query.withAi, false)) {
+      if (enforceRateLimit(req, res, { name: 'strength-ai', max: 8 })) return
+      await getAuthorizedUser(req)
+    }
     const symbols = await ensureNseSymbolsLoaded()
     if (!symbols.some((item) => item.symbol === normalizedSymbol)) {
       return res.status(404).json({ message: 'Unsupported NSE symbol.' })
@@ -653,6 +768,8 @@ app.get('/api/strength/:symbol', async (req, res) => {
       `[strength] failed symbol=${normalizedSymbol || 'unresolved'} elapsedMs=${Date.now() - startedAt} ` +
         `errorType=${error?.name || 'Error'} message=${truncateLog(error?.message, 300)}`,
     )
+    const status = Number.isInteger(error?.status) ? error.status : 500
+    if ([400, 401, 403, 429, 503].includes(status)) return res.status(status).json({ success: false, code: status === 401 ? 'UNAUTHORIZED' : status === 403 ? 'FORBIDDEN' : status === 429 ? 'RATE_LIMITED' : 'REQUEST_INVALID', message: error.message })
     return sendServerError(res, 'Unable to generate strength analysis.', error)
   }
 })
@@ -668,6 +785,7 @@ app.get('/api/intelligence/store', async (req, res) => {
 
 app.get('/api/market-overview', async (req, res) => {
   try {
+    if (enforceRateLimit(req, res, { name: 'market-overview', windowMs: 60_000, max: 20 })) return
     const indexSymbols = [
       { symbol: 'NIFTY 50', yahooSymbol: '^NSEI' },
       { symbol: 'SENSEX', yahooSymbol: '^BSESN' },
@@ -725,9 +843,19 @@ app.get('/api/market-overview', async (req, res) => {
 
 app.get('/api/intelligence/stock/:symbol', async (req, res) => {
   try {
+    if (enforceRateLimit(req, res, { name: 'intelligence-stock', windowMs: 60_000, max: 20 })) return
     const normalizedSymbol = normalizeNseSymbol(req.params.symbol || '')
     if (!normalizedSymbol) {
       return res.status(400).json({ message: 'Stock symbol is required.' })
+    }
+    let supportedSymbols
+    try {
+      supportedSymbols = await ensureNseSymbolsLoaded()
+    } catch {
+      return res.status(503).json({ success: false, code: 'NSE_DIRECTORY_UNAVAILABLE', message: 'The NSE symbol directory is temporarily unavailable.' })
+    }
+    if (!supportedSymbols.some((item) => item.symbol === normalizedSymbol)) {
+      return res.status(404).json({ success: false, code: 'UNSUPPORTED_NSE_SYMBOL', message: 'Unsupported NSE symbol.' })
     }
 
     const args = ['stock', normalizedSymbol]
@@ -757,6 +885,7 @@ app.get('/api/intelligence/stock/:symbol', async (req, res) => {
 
 app.get('/api/intelligence/stocks', async (req, res) => {
   try {
+    if (enforceRateLimit(req, res, { name: 'intelligence-stocks', windowMs: 60_000, max: 10 })) return
     const rawSymbols = Array.isArray(req.query.symbols)
       ? req.query.symbols
       : String(req.query.symbols || '').split(',')
@@ -809,6 +938,8 @@ app.get('/api/intelligence/search', async (req, res) => {
 
 app.post('/api/intelligence/refresh', async (req, res) => {
   try {
+    if (enforceRateLimit(req, res, { name: 'intelligence-refresh', windowMs: 5 * 60_000, max: 5 })) return
+    const { user } = await getAuthorizedUser(req)
     const body = req.body || {}
     const includeNews = body.includeNews !== undefined ? Boolean(body.includeNews) : true
     const skipInvalidMarket = Boolean(body.skipInvalidMarket)
@@ -845,6 +976,9 @@ app.post('/api/intelligence/refresh', async (req, res) => {
 
     const args = ['refresh']
     const wantsAll = Boolean(body.all) || (!search && !limit && !offset)
+    if (wantsAll && !isAdminUser(user)) {
+      return res.status(403).json({ success: false, code: 'ADMIN_REQUIRED', message: 'A configured intelligence administrator is required for a universe refresh.' })
+    }
     if (wantsAll) {
       args.push('--all')
     }
@@ -867,12 +1001,16 @@ app.post('/api/intelligence/refresh', async (req, res) => {
       ...result,
     })
   } catch (error) {
+    const status = Number.isInteger(error?.status) ? error.status : 500
+    if ([400, 401, 403, 429, 503].includes(status)) return res.status(status).json({ success: false, code: status === 401 ? 'UNAUTHORIZED' : status === 403 ? 'FORBIDDEN' : status === 429 ? 'RATE_LIMITED' : 'REQUEST_INVALID', message: error.message })
     return sendServerError(res, 'Unable to refresh stock intelligence.', error)
   }
 })
 
 app.post('/api/agent/respond', async (req, res) => {
   try {
+    if (enforceRateLimit(req, res, { name: 'agent-response', max: 12 })) return
+    const { user } = await getAuthorizedUser(req)
     const body = req.body || {}
     const normalizedSymbol = normalizeNseSymbol(body.symbol || '')
     const query = (body.question || body.query || '').toString().trim()
@@ -897,6 +1035,7 @@ app.post('/api/agent/respond', async (req, res) => {
       symbol: normalizedSymbol,
       query: `${history.map((item) => `${item.role}:${item.content}`).join('\n')}\n${query}`,
       model: currentModel,
+      userId: user.id,
     })
 
     const cachedResponse = !refresh ? getCachedAgentResponse(cacheKey) : null
@@ -913,6 +1052,16 @@ app.post('/api/agent/respond', async (req, res) => {
       ? `Previous conversation for ${normalizedSymbol} (use only as conversational context; current verified data remains authoritative):\n${history.map((item) => `${item.role}: ${item.content}`).join('\n')}\n\nLatest user question: ${query}`
       : query
     const args = ['respond', '--symbol', normalizedSymbol, '--query', conversationContext]
+    if (/\b(compare|versus|vs\.?|against)\b/i.test(query)) {
+      try {
+        const comparisonSymbol = resolveComparisonSymbol(query, normalizedSymbol, await ensureNseSymbolsLoaded())
+        if (comparisonSymbol) appendArg(args, '--compare-symbol', comparisonSymbol)
+      } catch (error) {
+        // A comparison peer is optional. The selected stock response remains valid
+        // when the directory provider is temporarily unavailable.
+        console.warn('[agent] comparison symbol resolution unavailable:', truncateLog(error?.message, 160))
+      }
+    }
     if (fast) {
       args.push('--fast')
     }
@@ -931,12 +1080,15 @@ app.post('/api/agent/respond', async (req, res) => {
     setCachedAgentResponse(cacheKey, payload)
     return res.json(payload)
   } catch (error) {
+    const status = Number.isInteger(error?.status) ? error.status : 500
+    if ([400, 401, 403, 429, 503].includes(status)) return res.status(status).json({ success: false, code: status === 401 ? 'UNAUTHORIZED' : status === 403 ? 'FORBIDDEN' : status === 429 ? 'RATE_LIMITED' : 'REQUEST_INVALID', message: error.message })
     return sendServerError(res, 'Unable to generate AI analyst response.', error)
   }
 })
 
 app.post('/api/portfolio/:portfolioId/insights', async (req, res) => {
   try {
+    if (enforceRateLimit(req, res, { name: 'portfolio-insights', windowMs: 60_000, max: 10 })) return
     const portfolioId = String(req.params.portfolioId || '').trim()
     if (!/^[0-9a-f-]{36}$/i.test(portfolioId)) {
       return res.status(400).json({ success: false, code: 'INVALID_PORTFOLIO_ID', message: 'A valid portfolio ID is required.' })
@@ -947,6 +1099,7 @@ app.post('/api/portfolio/:portfolioId/insights', async (req, res) => {
       .from('portfolios')
       .select('id, name, base_currency')
       .eq('id', portfolioId)
+      .eq('user_id', user.id)
       .maybeSingle()
     if (portfolioError) throw portfolioError
     if (!portfolio) return res.status(404).json({ success: false, code: 'PORTFOLIO_NOT_FOUND', message: 'Portfolio not found.' })
@@ -986,7 +1139,7 @@ app.post('/api/portfolio/:portfolioId/insights', async (req, res) => {
         'It is educational decision support, not a forecast or personalized buy/sell instruction.',
       ],
     }
-    portfolioInsightCache.set(cacheKey, { payload, expiresAt: Date.now() + portfolioInsightTtlMs })
+    setBoundedCache(portfolioInsightCache, cacheKey, payload, portfolioInsightTtlMs, cacheLimits.portfolio)
     return res.json(payload)
   } catch (error) {
     const status = Number.isInteger(error?.status) ? error.status : 502
@@ -1139,6 +1292,7 @@ app.get('/api/reports/portfolios', async (req, res) => {
 
 app.all('/api/reports/portfolio/:portfolioId', async (req, res) => {
   try {
+    if (enforceRateLimit(req, res, { name: 'report-portfolio', windowMs: 60_000, max: 10 })) return
     if (!['GET', 'POST'].includes(req.method)) return res.status(405).json({ success: false, code: 'METHOD_NOT_ALLOWED', message: 'Unsupported report method.' })
     const { report } = await loadAuthorizedPortfolioReport(req, String(req.params.portfolioId || '').trim())
     return sendReport(res, report, req.query.format || req.body?.format)
@@ -1147,9 +1301,17 @@ app.all('/api/reports/portfolio/:portfolioId', async (req, res) => {
 
 app.all('/api/reports/stock/:symbol', async (req, res) => {
   try {
+    if (enforceRateLimit(req, res, { name: 'report-stock', windowMs: 60_000, max: 10 })) return
     if (!['GET', 'POST'].includes(req.method)) return res.status(405).json({ success: false, code: 'METHOD_NOT_ALLOWED', message: 'Unsupported report method.' })
     const symbol = normalizeNseSymbol(req.params.symbol || '')
     if (!symbol) throw Object.assign(new Error('A valid NSE symbol is required.'), { status: 400 })
+    let supportedSymbols
+    try {
+      supportedSymbols = await ensureNseSymbolsLoaded()
+    } catch {
+      throw Object.assign(new Error('The NSE symbol directory is temporarily unavailable.'), { status: 503 })
+    }
+    if (!supportedSymbols.some((item) => item.symbol === symbol)) throw Object.assign(new Error('Unsupported NSE symbol.'), { status: 404 })
     const cached = await runRagCommand(['stocks', '--symbols', symbol, '--cached-only'], { timeout: 60000 })
     const cachedItem = Array.isArray(cached) ? cached[0] : cached?.items?.[0] || cached?.[symbol]
     let intelligence = cachedItem?.document || (cachedItem?.found === false ? null : cachedItem) || null
@@ -1164,6 +1326,7 @@ app.all('/api/reports/stock/:symbol', async (req, res) => {
 
 app.all('/api/reports/financial-future', async (req, res) => {
   try {
+    if (enforceRateLimit(req, res, { name: 'report-financial-future', windowMs: 60_000, max: 10 })) return
     if (!['GET', 'POST'].includes(req.method)) return res.status(405).json({ success: false, code: 'METHOD_NOT_ALLOWED', message: 'Unsupported report method.' })
     const { client, user } = await getAuthorizedPortfolioClient(req)
     const data = await loadPlannerData(client, user.id)
@@ -1426,6 +1589,7 @@ app.get('/api/ripple/macro-briefing', async (req, res) => {
 
 app.post('/api/ripple/simulate', async (req, res) => {
   try {
+    if (enforceRateLimit(req, res, { name: 'ripple-simulate', windowMs: 60_000, max: 20 })) return
     const body = req.body || {}
     const result = simulateRipple({ shocks: body.shocks, sectors: body.sectors })
     const target = body.target || {}
@@ -1485,6 +1649,8 @@ app.post('/api/ripple/simulate', async (req, res) => {
 
 app.post('/api/ripple/explain', async (req, res) => {
   try {
+    if (enforceRateLimit(req, res, { name: 'ripple-explain', max: 10 })) return
+    await getAuthorizedUser(req)
     const body = req.body || {}
     const portfolioId = String(body.portfolioId || '').trim()
     if (portfolioId) {
@@ -1527,6 +1693,7 @@ app.post('/api/ripple/explain', async (req, res) => {
 
 app.get('/api/stock/:symbol', async (req, res) => {
   try {
+    if (enforceRateLimit(req, res, { name: 'stock-quote', windowMs: 60_000, max: 30 })) return
     const normalizedSymbol = normalizeNseSymbol(req.params.symbol || '')
 
     if (!normalizedSymbol) {
@@ -1571,6 +1738,7 @@ app.get('/api/stock/:symbol', async (req, res) => {
 
 app.get('/api/stock/:symbol/chart', async (req, res) => {
   try {
+    if (enforceRateLimit(req, res, { name: 'stock-chart', windowMs: 60_000, max: 20 })) return
     const normalizedSymbol = normalizeNseSymbol(req.params.symbol || '')
     if (!normalizedSymbol) {
       return res.status(400).json({ message: 'Stock symbol is required.' })
@@ -1607,6 +1775,21 @@ app.get('/api/stock/:symbol/chart', async (req, res) => {
   } catch (error) {
     return sendServerError(res, 'Unable to fetch stock chart data.', error)
   }
+})
+
+// Express parses JSON before route handlers run, so parser failures need a
+// final JSON error boundary of their own. Never return parser stack traces or
+// filesystem paths to clients.
+app.use((error, req, res, next) => {
+  if (error?.type === 'entity.too.large') {
+    return res.status(413).json({ success: false, code: 'PAYLOAD_TOO_LARGE', message: 'Request body is too large.' })
+  }
+  if (error?.type === 'entity.parse.failed' || error instanceof SyntaxError) {
+    return res.status(400).json({ success: false, code: 'INVALID_JSON', message: 'Request body must contain valid JSON.' })
+  }
+  if (res.headersSent) return next(error)
+  console.error(`Unhandled server error type=${error?.name || 'Error'} message=${truncateLog(error?.message, 240)}`)
+  return res.status(500).json({ success: false, code: 'INTERNAL_SERVER_ERROR', message: 'An internal server error occurred.' })
 })
 
 app.post('/auth/google', async (req, res) => {

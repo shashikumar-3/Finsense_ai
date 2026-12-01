@@ -90,7 +90,7 @@ function accountFifoTransactions(transactions = [], quotes = {}, options = {}) {
       const matchedCost = matchedQuantity * lot.costPerUnit
       const matchedProceeds = matchedQuantity * input.unitPrice - matchedQuantity * feesPerUnit
       const gain = matchedProceeds - matchedCost
-      matches.push({ symbol: transaction.symbol, currency: transaction.currency, quantity: matchedQuantity, acquisitionDate: new Date(lot.executedAt).toISOString(), saleDate: new Date(input.executedAt).toISOString(), holdingDays, matchedCost, proceeds: matchedProceeds, gain })
+      matches.push({ symbol: transaction.symbol, exchange: transaction.exchange, currency: transaction.currency, quantity: matchedQuantity, acquisitionDate: new Date(lot.executedAt).toISOString(), saleDate: new Date(input.executedAt).toISOString(), holdingDays, matchedCost, proceeds: matchedProceeds, gain })
       proceeds += matchedProceeds
       lot.quantity -= matchedQuantity
       remaining -= matchedQuantity

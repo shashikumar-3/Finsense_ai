@@ -1,2 +1,1 @@
-"""RAG pipeline package for FinSense AI."""
-
+"""RAG document and retrieval pipeline."""
