@@ -93,9 +93,9 @@ function formatAnalystAnswer(answer) {
     .trim()
 }
 
-function AnalystResponse({ content }) {
+export function AnalystResponse({ content }) {
   const lines = formatAnalystAnswer(content).split('\n')
-  const sectionTitles = /^(answer|current snapshot|evidence coverage|fundamental (view|context|evidence)|technical (view|context|evidence)|news( and hype| and sentiment)?|hype( and attention)?|scenario (sensitivity|analysis)|risks?( and limitations)?|overall (view|assessment)|interpretation|data limitations|suggested next step|comparison)/i
+  const sectionTitles = /^(answer|current snapshot|current performance|company-document context|dated company-document evidence|evidence coverage|executive conclusion|financial results|fundamental (view|context|evidence)|technical (view|context|evidence)|news( and hype| and sentiment)?|hype( and attention)?|scenario (sensitivity|analysis)|short-term view|bullish evidence|bearish evidence|hypothetical price levels|confirmation signals|main risks|other factors|prioritised evidence|(?:historical )?[\w-]+ outlook|historical [\w-]+(?: [\w-]+)? (cagr|return|performance)|risks?( and limitations)?|overall (view|assessment|perspective)|interpretation|what to check|data limitations|suggested next step|comparison)/i
   return <div className="mt-2 space-y-2 text-sm leading-7 text-white">
     {lines.map((rawLine, index) => {
       const line = rawLine.trim()

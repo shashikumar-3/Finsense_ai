@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import logging
 import math
+import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -13,16 +15,23 @@ from typing import Any
 
 PIPELINE_ROOT = Path(__file__).resolve().parent
 RAG_ROOT = PIPELINE_ROOT.parent
+LOGGER = logging.getLogger(__name__)
 for _module_root in (PIPELINE_ROOT, RAG_ROOT):
     if str(_module_root) not in sys.path:
         sys.path.insert(0, str(_module_root))
 
 try:
-    from ..analysis.strength_analyzer import analyze_strength
-    from ..llm.finrobot_agent import generate_finrobot_response
+    from ..analysis.historical_metrics import calculate_historical_metrics
+    from ..analysis.strength_analyzer import analyze_strength, fetch_selective_fundamental_evidence
+    from ..llm.finrobot_agent import generate_finrobot_response, understand_agent_question
+    from ..market.stocks import get_historical_data
+    from ..market.technicals import calculate_technicals
 except ImportError:
-    from analysis.strength_analyzer import analyze_strength
-    from llm.finrobot_agent import generate_finrobot_response
+    from analysis.historical_metrics import calculate_historical_metrics
+    from analysis.strength_analyzer import analyze_strength, fetch_selective_fundamental_evidence
+    from llm.finrobot_agent import generate_finrobot_response, understand_agent_question
+    from market.stocks import get_historical_data
+    from market.technicals import calculate_technicals
 
 
 def _pipeline_module(name: str):
@@ -31,6 +40,26 @@ def _pipeline_module(name: str):
         return importlib.import_module(f".{name}", __package__)
     except (ImportError, TypeError):
         return importlib.import_module(name)
+
+
+def _company_knowledge_for_plan(question_plan: Any, query: str) -> dict[str, Any] | None:
+    required_evidence = tuple(getattr(question_plan, "required_evidence", ()) or ())
+    if "company_documents" not in required_evidence:
+        return None
+    try:
+        return _pipeline_module("retrieve").retrieve_company_knowledge(question_plan, query)
+    except Exception as error:
+        LOGGER.warning(
+            "Company-document retrieval failed for %s (%s).",
+            getattr(question_plan, "active_stock", "unknown"),
+            type(error).__name__,
+        )
+        return {
+            "symbol": getattr(question_plan, "active_stock", ""),
+            "status": "unavailable",
+            "documents": [],
+            "warnings": ["Company-document retrieval is temporarily unavailable."],
+        }
 
 
 def build_universe_documents(*args: Any, **kwargs: Any) -> Any:
@@ -74,6 +103,209 @@ def _analyze_symbols(symbols: list[str], include_news: bool = True) -> dict[str,
             for symbol in unique
         }
         return {symbol: future.result() for symbol, future in futures.items()}
+
+
+def _historical_period_for_plan(question_plan: Any) -> str:
+    timeframe = str(getattr(question_plan, "timeframe", None) or "").strip().lower()
+    if timeframe.startswith("since ") or "maximum available" in timeframe or timeframe in {"max", "all-time", "all time"}:
+        return "max"
+    years = re.search(r"\b(\d+)\s+years?\b", timeframe)
+    if years:
+        count = int(years.group(1))
+        return "1y" if count <= 1 else "3y" if count <= 3 else "5y" if count <= 5 else "max"
+    months = re.search(r"\b(\d+)\s+months?\b", timeframe)
+    if months:
+        count = int(months.group(1))
+        return "1y" if count <= 12 else "3y" if count <= 36 else "5y"
+    return "1y"
+
+
+def _selective_evidence_for_plan(question_plan: Any) -> dict[str, Any] | None:
+    """Fetch only the provider evidence directly required by a clear plan."""
+    symbol = str(getattr(question_plan, "active_stock", "") or "")
+    intent = getattr(question_plan, "intent", "")
+    metric = getattr(question_plan, "requested_metric", "")
+    calculations = tuple(getattr(question_plan, "calculations", ()) or ())
+    timeframe = getattr(question_plan, "timeframe", None)
+
+    if intent == "historical_performance":
+        period = _historical_period_for_plan(question_plan)
+        history = get_historical_data(symbol, period=period)
+        return {
+            "kind": "historical_performance",
+            "historical_metrics": calculate_historical_metrics(
+                history,
+                symbol,
+                requested_period=period,
+                timeframe=timeframe,
+            ),
+        }
+
+    if intent == "technical_analysis":
+        period = _historical_period_for_plan(question_plan)
+        history = get_historical_data(symbol, period=period)
+        technicals = calculate_technicals(history)
+        coverage = calculate_historical_metrics(
+            history,
+            symbol,
+            requested_period=period,
+            timeframe=timeframe,
+        )["coverage"]
+        return {
+            "kind": "technical_analysis",
+            "technical_evidence": {
+                "symbol": symbol,
+                "source": history.attrs.get("source", "Yahoo Finance"),
+                "retrieved_at": history.attrs.get("retrieved_at"),
+                "reporting_period": technicals.get("date"),
+                "freshness_status": coverage.get("freshness_status"),
+                "status": "available" if technicals.get("is_valid") else "unavailable",
+                "unit": "provider-reported price and indicator units",
+                "units": {
+                    "close": "provider currency per share",
+                    "rsi": "index_points",
+                    "sma_20": "provider currency per share",
+                    "sma_50": "provider currency per share",
+                    "sma_200": "provider currency per share",
+                    "ema_20": "provider currency per share",
+                    "return_1m_percent": "percent",
+                    "return_3m_percent": "percent",
+                    "return_6m_percent": "percent",
+                },
+                "indicators": technicals if technicals.get("is_valid") else {},
+                "coverage": coverage,
+                "missing_data_status": (
+                    "none" if technicals.get("is_valid")
+                    else technicals.get("error") or "Required technical indicators are unavailable."
+                ),
+            },
+        }
+
+    if intent == "fundamentals" and metric in {
+        "debt_metrics",
+        "quarterly_debt_metrics",
+        "quarterly_results",
+    }:
+        return {
+            "kind": "financial_statements",
+            "financial_evidence": fetch_selective_fundamental_evidence(
+                symbol,
+                metric,
+                calculations=calculations,
+            ),
+        }
+
+    if intent == "company_business":
+        return {"kind": "company_knowledge"}
+
+    return None
+
+
+def _sub_question_heading(question_plan: Any) -> str:
+    intent = getattr(question_plan, "intent", "")
+    timeframe = str(getattr(question_plan, "timeframe", None) or "").strip()
+    metric = str(getattr(question_plan, "requested_metric", "") or "").replace("_", " ")
+    if intent == "current_analysis":
+        return "Current performance"
+    if intent == "future_outlook":
+        horizon = re.sub(r"\byears?\b", "year", timeframe)
+        if horizon and re.search(r"\b\d+\s+year\b", horizon):
+            horizon = re.sub(r"\b(\d+)\s+year\b", r"\1-year", horizon)
+        return f"{horizon} outlook".title() if horizon else "Future outlook"
+    if intent == "historical_performance":
+        period = re.sub(r"\byears?\b", "year", timeframe)
+        if period and re.search(r"\b\d+\s+year\b", period):
+            period = re.sub(r"\b(\d+)\s+year\b", r"\1-year", period)
+        label = "CAGR" if metric == "cagr" else metric.title()
+        return f"Historical {period} {label}".strip()
+    return intent.replace("_", " ").title()
+
+
+def _respond_to_sub_questions(args: argparse.Namespace, question_plan: Any) -> dict[str, Any]:
+    plans = tuple(getattr(question_plan, "sub_questions", ()) or ())
+    evidence_by_plan = {
+        id(plan): (
+            None
+            if plan.ambiguity_status == "needs_clarification"
+            else _selective_evidence_for_plan(plan)
+        )
+        for plan in plans
+    }
+    needs_strength = any(
+        plan.ambiguity_status != "needs_clarification"
+        and evidence_by_plan[id(plan)] is None
+        for plan in plans
+    )
+    analyses = (
+        _analyze_symbols(
+            [args.symbol, getattr(args, "compare_symbol", "")],
+            include_news=not args.skip_news,
+        )
+        if needs_strength
+        else {}
+    )
+    strength = analyses.get((args.symbol or "").strip()) or {}
+    analysis_components = strength.get("components") or {}
+    fundamental_values = (analysis_components.get("fundamentals") or {}).get("values") or {}
+    technical_values = (analysis_components.get("technical") or {}).get("values") or {}
+    strength_document = {
+        "type": "strength",
+        "symbol": strength.get("symbol") or question_plan.active_stock,
+        "company_name": fundamental_values.get("company_name") or args.symbol,
+        "strength": strength,
+        "comparison_strength": analyses.get((getattr(args, "compare_symbol", "") or "").strip()),
+        "source_metadata": {
+            "market_updated_at": technical_values.get("date"),
+            "fundamentals_retrieved_at": fundamental_values.get("retrieved_at"),
+            "analysis_generated_at": strength.get("generated_at"),
+            "cached_document": False,
+        },
+    }
+
+    responses: list[dict[str, Any]] = []
+    for plan in plans:
+        query = str(getattr(plan, "query", None) or args.query)
+        selective_evidence = evidence_by_plan[id(plan)]
+        if plan.ambiguity_status == "needs_clarification":
+            document = {"type": "selective", "symbol": plan.active_stock, "selective_evidence": {}}
+        elif selective_evidence is not None:
+            company_knowledge = _company_knowledge_for_plan(plan, query)
+            if company_knowledge is not None:
+                selective_evidence["company_knowledge"] = company_knowledge
+            document = {
+                "type": "selective",
+                "symbol": plan.active_stock,
+                "selective_evidence": selective_evidence,
+            }
+        else:
+            document = strength_document
+        response = generate_finrobot_response(
+            document,
+            query,
+            fast=args.fast,
+            question_plan=plan,
+        )
+        responses.append({
+            "heading": _sub_question_heading(plan),
+            "response": response,
+        })
+
+    combined_answer = "\n\n".join(
+        f"{item['heading']}\n{item['response'].get('answer', '').strip()}"
+        for item in responses
+    )
+    providers = list(dict.fromkeys(item["response"].get("provider", "unknown") for item in responses))
+    models = list(dict.fromkeys(item["response"].get("model", "unknown") for item in responses))
+    return {
+        "symbol": question_plan.active_stock,
+        "question_plan": question_plan.to_dict(),
+        "document": {"type": "multi_intent", "sub_responses": responses},
+        "response": {
+            "provider": providers[0] if len(providers) == 1 else "mixed",
+            "model": models[0] if len(models) == 1 else "multiple",
+            "answer": combined_answer,
+        },
+    }
 
 
 def refresh_universe(
@@ -265,6 +497,67 @@ def main() -> None:
         return
 
     if args.command == "respond":
+        if not (args.symbol or "").strip():
+            raise ValueError("A stock symbol is required for analysis.")
+        question_plan = understand_agent_question(
+            args.query,
+            args.symbol,
+            fast=args.fast,
+        )
+        if question_plan.intent == "out_of_scope":
+            response = generate_finrobot_response(
+                {"type": "strength", "symbol": question_plan.active_stock, "strength": {}},
+                args.query,
+                fast=True,
+                question_plan=question_plan,
+            )
+            _write_json({
+                "symbol": question_plan.active_stock,
+                "question_plan": question_plan.to_dict(),
+                "response": response,
+            })
+            return
+        if question_plan.sub_questions:
+            _write_json(_respond_to_sub_questions(args, question_plan))
+            return
+        if question_plan.ambiguity_status == "needs_clarification":
+            response = generate_finrobot_response(
+                {"type": "strength", "symbol": args.symbol, "strength": {}},
+                args.query,
+                fast=True,
+                question_plan=question_plan,
+            )
+            _write_json({
+                "symbol": question_plan.active_stock,
+                "question_plan": question_plan.to_dict(),
+                "response": response,
+            })
+            return
+
+        company_knowledge = _company_knowledge_for_plan(question_plan, args.query)
+        selective_evidence = _selective_evidence_for_plan(question_plan)
+        if selective_evidence is not None:
+            if company_knowledge is not None:
+                selective_evidence["company_knowledge"] = company_knowledge
+            document = {
+                "type": "selective",
+                "symbol": question_plan.active_stock,
+                "selective_evidence": selective_evidence,
+            }
+            response = generate_finrobot_response(
+                document,
+                args.query,
+                fast=args.fast,
+                question_plan=question_plan,
+            )
+            _write_json({
+                "symbol": question_plan.active_stock,
+                "question_plan": question_plan.to_dict(),
+                "document": document,
+                "response": response,
+            })
+            return
+
         # The strength engine already retrieves verified market, fundamental,
         # technical, and news evidence. Reusing it avoids a second network
         # round-trip through the cached market document and keeps chat latency
@@ -298,10 +591,18 @@ def main() -> None:
                 "cached_document": False,
             },
         }
+        if company_knowledge is not None:
+            document["company_knowledge"] = company_knowledge
         result = {
             "symbol": document.get("symbol") or args.symbol,
+            "question_plan": question_plan.to_dict(),
             "document": document,
-            "response": generate_finrobot_response(document, args.query, fast=args.fast),
+            "response": generate_finrobot_response(
+                document,
+                args.query,
+                fast=args.fast,
+                question_plan=question_plan,
+            ),
         }
         _write_json(result)
         return

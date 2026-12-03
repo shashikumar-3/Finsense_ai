@@ -6,6 +6,7 @@ reused by scanners, FastAPI routes, background jobs, and future RAG pipelines.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -64,7 +65,31 @@ def _coalesce(info: dict[str, Any], *keys: str) -> Any:
 
 
 def _empty_history_frame() -> pd.DataFrame:
-    return pd.DataFrame(columns=["Date", "Open", "High", "Low", "Close", "Volume"])
+    return pd.DataFrame(columns=["Date", "Open", "High", "Low", "Close", "Adj Close", "Volume"])
+
+
+def _annotate_history(
+    history: pd.DataFrame,
+    symbol: str,
+    period: str,
+    status: str,
+    error: str | None = None,
+    rows_received: int = 0,
+    rows_dropped: int = 0,
+    missing_close_observations: int = 0,
+) -> pd.DataFrame:
+    history.attrs.update({
+        "symbol": symbol,
+        "source": "Yahoo Finance",
+        "requested_period": period,
+        "retrieved_at": datetime.now(timezone.utc).isoformat(),
+        "status": status,
+        "error": error,
+        "rows_received": rows_received,
+        "rows_dropped": rows_dropped,
+        "missing_close_observations": missing_close_observations,
+    })
+    return history
 
 
 def _safe_fast_info_dict(ticker: yf.Ticker) -> dict[str, Any]:
@@ -162,31 +187,100 @@ def get_stock_info(symbol: str) -> dict[str, Any]:
         }
 
 
-def get_historical_data(symbol: str) -> pd.DataFrame:
-    """Fetch full daily price history for one NSE stock.
+def get_historical_data(symbol: str, period: str = HISTORY_PERIOD) -> pd.DataFrame:
+    """Fetch daily Yahoo prices without dividend adjustment, retaining Adj Close.
 
-    Yahoo Finance returns as much history as it has available. In practice this
-    can span multiple decades for large Indian stocks.
+    ``Close`` is used for price-only calculations and ``Adj Close`` for
+    dividend-adjusted total-return calculations when the provider supplies it.
     """
 
     normalized_symbol = normalize_symbol(symbol)
+    normalized_period = str(period or "").strip().lower()
     if not normalized_symbol:
-        return _empty_history_frame()
+        return _annotate_history(_empty_history_frame(), normalized_symbol, normalized_period, "unavailable", "Symbol is required.")
+    if normalized_period not in {"1y", "3y", "5y", "max"}:
+        return _annotate_history(
+            _empty_history_frame(),
+            normalized_symbol,
+            normalized_period,
+            "invalid_request",
+            "Supported history periods are 1y, 3y, 5y, and max.",
+        )
 
     try:
         ticker = yf.Ticker(normalized_symbol)
-        history = ticker.history(period=HISTORY_PERIOD, interval="1d", auto_adjust=False)
+        if normalized_period == "3y":
+            end_date = datetime.now(timezone.utc).date()
+            start_date = (pd.Timestamp(end_date) - pd.DateOffset(years=3)).date()
+            history = ticker.history(
+                start=start_date.isoformat(),
+                end=(end_date + timedelta(days=1)).isoformat(),
+                interval="1d",
+                auto_adjust=False,
+            )
+        else:
+            history = ticker.history(period=normalized_period, interval="1d", auto_adjust=False)
 
         if history.empty:
-            return _empty_history_frame()
+            return _annotate_history(
+                _empty_history_frame(),
+                normalized_symbol,
+                normalized_period,
+                "unavailable",
+                "Yahoo Finance returned no historical observations.",
+            )
 
+        rows_received = len(history)
         history = history.reset_index()
+        if "Date" not in history.columns:
+            date_column = next(
+                (
+                    column
+                    for column in history.columns
+                    if str(column).lower() in {"datetime", "date"}
+                    or (
+                        str(column).lower() == "index"
+                        and pd.api.types.is_datetime64_any_dtype(history[column])
+                    )
+                ),
+                None,
+            )
+            if date_column is None:
+                return _annotate_history(
+                    _empty_history_frame(),
+                    normalized_symbol,
+                    normalized_period,
+                    "unavailable",
+                    "Yahoo Finance history did not include dates.",
+                    rows_received=rows_received,
+                )
+            history = history.rename(columns={date_column: "Date"})
         history["Date"] = pd.to_datetime(history["Date"]).dt.tz_localize(None)
 
+        optional_columns = ["Adj Close"] if "Adj Close" in history.columns else []
         required_columns = ["Date", "Open", "High", "Low", "Close", "Volume"]
-        cleaned = history[required_columns].copy()
+        cleaned = history[required_columns + optional_columns].copy()
+        rows_before_drop = len(cleaned)
+        missing_close_observations = int(cleaned["Date"].isna().sum() + cleaned["Close"].isna().sum())
         cleaned = cleaned.dropna(subset=["Date", "Open", "High", "Low", "Close"])
         cleaned = cleaned.sort_values("Date").reset_index(drop=True)
-        return cleaned
-    except Exception:
-        return _empty_history_frame()
+        status = "available" if not cleaned.empty else "unavailable"
+        error = None if not cleaned.empty else "Yahoo Finance history contained no valid price observations."
+        return _annotate_history(
+            cleaned,
+            normalized_symbol,
+            normalized_period,
+            status,
+            error,
+            rows_received=rows_received,
+            rows_dropped=rows_before_drop - len(cleaned),
+            missing_close_observations=missing_close_observations,
+        )
+    except Exception as error:
+        return _annotate_history(
+            _empty_history_frame(),
+            normalized_symbol,
+            normalized_period,
+            "unavailable",
+            f"Yahoo Finance historical retrieval failed: {type(error).__name__}.",
+        )

@@ -53,6 +53,8 @@ def analyze_stock(symbol: str) -> dict[str, Any]:
         "pe_ratio": stock_info.get("pe_ratio"),
         "sector": stock_info.get("sector"),
         "industry": stock_info.get("industry"),
+        "company_name": stock_info.get("company_name"),
+        "website": stock_info.get("website"),
         "rsi": technicals.get("rsi"),
         "trend": technicals.get("trend"),
         "sma_20": technicals.get("sma_20"),

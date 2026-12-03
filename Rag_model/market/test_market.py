@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pprint import pprint
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pandas as pd
 
@@ -43,6 +43,75 @@ class StockMetadataTests(unittest.TestCase):
         self.assertEqual(result["industry"], "Specialty Industrial Machinery")
         self.assertEqual(result["company_name"], "Example Industries Limited")
         self.assertEqual(result["metadata_source"], "Yahoo Finance")
+
+
+class HistoricalRetrievalTests(unittest.TestCase):
+    def test_requested_period_retains_adjusted_close_and_provider_metadata(self):
+        ticker = FakeTicker()
+        ticker.history = Mock(return_value=pd.DataFrame(
+            {
+                "Open": [99.0, 100.0],
+                "High": [101.0, 102.0],
+                "Low": [98.0, 99.0],
+                "Close": [100.0, 101.0],
+                "Adj Close": [98.0, 99.5],
+                "Volume": [1000, 1100],
+            },
+            index=pd.to_datetime(["2024-01-02", "2024-01-03"], utc=True),
+        ))
+
+        with patch("Rag_model.market.stocks.yf.Ticker", return_value=ticker):
+            history = get_historical_data("TCS", period="5y")
+
+        ticker.history.assert_called_once_with(period="5y", interval="1d", auto_adjust=False)
+        self.assertIn("Adj Close", history.columns)
+        self.assertEqual(history.attrs["requested_period"], "5y")
+        self.assertEqual(history.attrs["source"], "Yahoo Finance")
+        self.assertEqual(history.attrs["status"], "available")
+
+    def test_supported_maximum_period_and_invalid_period_handling(self):
+        ticker = FakeTicker()
+        ticker.history = Mock(return_value=pd.DataFrame(
+            {
+                "Open": [99.0],
+                "High": [101.0],
+                "Low": [98.0],
+                "Close": [100.0],
+                "Volume": [1000],
+            },
+            index=pd.to_datetime(["2024-01-02"]),
+        ))
+        with patch("Rag_model.market.stocks.yf.Ticker", return_value=ticker):
+            history = get_historical_data("TCS.NS", period="max")
+            invalid = get_historical_data("TCS.NS", period="10y")
+
+        self.assertEqual(ticker.history.call_args.kwargs["period"], "max")
+        self.assertEqual(history.attrs["status"], "available")
+        self.assertTrue(invalid.empty)
+        self.assertEqual(invalid.attrs["status"], "invalid_request")
+
+    def test_three_year_period_uses_supported_start_and_end_arguments(self):
+        ticker = FakeTicker()
+        ticker.history = Mock(return_value=pd.DataFrame(
+            {
+                "Open": [99.0],
+                "High": [101.0],
+                "Low": [98.0],
+                "Close": [100.0],
+                "Volume": [1000],
+            },
+            index=pd.to_datetime(["2024-01-02"]),
+        ))
+        with patch("Rag_model.market.stocks.yf.Ticker", return_value=ticker):
+            history = get_historical_data("TCS", period="3y")
+
+        call = ticker.history.call_args.kwargs
+        self.assertNotIn("period", call)
+        self.assertIn("start", call)
+        self.assertIn("end", call)
+        self.assertEqual(call["interval"], "1d")
+        self.assertFalse(call["auto_adjust"])
+        self.assertEqual(history.attrs["requested_period"], "3y")
 
 
 def run_single_stock_test(symbol: str) -> None:

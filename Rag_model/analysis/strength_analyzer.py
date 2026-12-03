@@ -164,6 +164,288 @@ def _statement_records(frame: Any, info: dict[str, Any]) -> list[dict[str, Any]]
     return records
 
 
+def fetch_selective_fundamental_evidence(
+    symbol: str,
+    requested_metric: str,
+    calculations: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Fetch only the statements and provider ratios needed by a plan."""
+    normalized = normalize_symbol(symbol)
+    if requested_metric not in {"debt_metrics", "quarterly_debt_metrics", "quarterly_results"}:
+        return {
+            "symbol": normalized,
+            "source": "Yahoo Finance",
+            "retrieved_at": datetime.now(timezone.utc).isoformat(),
+            "status": "invalid_request",
+            "statements": [],
+            "metrics": [],
+            "missing_data_status": "Unsupported selective financial metric.",
+            "warnings": ["Unsupported selective financial metric."],
+        }
+
+    is_debt = requested_metric in {"debt_metrics", "quarterly_debt_metrics"}
+    is_quarterly_debt = requested_metric == "quarterly_debt_metrics"
+    statement_attributes = (
+        ["quarterly_balance_sheet"]
+        if is_quarterly_debt
+        else ["balance_sheet", "quarterly_balance_sheet"]
+        if is_debt
+        else ["quarterly_income_stmt"]
+    )
+    statement_labels = {
+        "balance_sheet": "annual_balance_sheet",
+        "quarterly_balance_sheet": "quarterly_balance_sheet",
+        "quarterly_income_stmt": "quarterly_income_statement",
+    }
+
+    retrieved_at = datetime.now(timezone.utc).isoformat()
+
+    def period_freshness(period: Any, max_age_days: int) -> tuple[str, int | None]:
+        try:
+            if isinstance(period, (int, float)):
+                report_date = datetime.fromtimestamp(period, tz=timezone.utc).date()
+            else:
+                report_date = datetime.fromisoformat(str(period)[:10]).date()
+        except (TypeError, ValueError, OverflowError, OSError):
+            return "unknown", None
+        age_days = (datetime.now(timezone.utc).date() - report_date).days
+        if age_days < 0:
+            return "future_dated", age_days
+        return ("fresh" if age_days <= max_age_days else "stale"), age_days
+
+    def period_label(period: Any) -> str | None:
+        if period is None:
+            return None
+        try:
+            if isinstance(period, (int, float)):
+                return datetime.fromtimestamp(period, tz=timezone.utc).date().isoformat()
+            return datetime.fromisoformat(str(period)[:10]).date().isoformat()
+        except (TypeError, ValueError, OverflowError, OSError):
+            return str(period)
+
+    warnings: list[str] = []
+    try:
+        info = dict(yf.Ticker(normalized).info or {}) if is_debt else {}
+    except Exception as error:
+        info = {}
+        warnings.append(f"Yahoo Finance debt ratios could not be retrieved: {type(error).__name__}.")
+
+    with ThreadPoolExecutor(max_workers=len(statement_attributes)) as statement_pool:
+        futures = {
+            attribute: statement_pool.submit(
+                _read_statement,
+                normalized,
+                attribute,
+                info,
+                statement_labels[attribute].replace("_", " ").capitalize(),
+            )
+            for attribute in statement_attributes
+        }
+        retrieved = {attribute: future.result() for attribute, future in futures.items()}
+
+    if is_debt:
+        relevant_tokens = ("debt", "equity", "liabilit", "cash")
+        currency = info.get("currency") or info.get("financialCurrency")
+    else:
+        relevant_tokens = (
+            "revenue", "income", "profit", "earnings", "eps", "expense",
+            "cost_of_revenue", "operating",
+        )
+        currency = None
+
+    statements: list[dict[str, Any]] = []
+    for attribute in statement_attributes:
+        records, warning = retrieved[attribute]
+        if warning:
+            warnings.append(warning)
+        if not records:
+            statements.append({
+                "statement_type": statement_labels[attribute],
+                "reporting_period": None,
+                "source": "Yahoo Finance",
+                "retrieved_at": retrieved_at,
+                "freshness_status": "unavailable",
+                "status": "unavailable",
+                "unit": currency or "provider-reported currency",
+                "values": {},
+                "missing_data_status": warning or "No statement periods were returned.",
+            })
+            continue
+        for record in records:
+            period = period_label(record.get("period"))
+            freshness_status, period_age_days = period_freshness(
+                period,
+                180 if attribute.startswith("quarterly_") else 550,
+            )
+            values = {
+                key: value
+                for key, raw_value in record.items()
+                if key not in {"period", "currency"}
+                and any(token in key for token in relevant_tokens)
+                and (value := _number(raw_value)) is not None
+            }
+            if not values:
+                warnings.append(f"{statement_labels[attribute]} {period} contained no requested fields.")
+            statements.append({
+                "statement_type": statement_labels[attribute],
+                "reporting_period": period,
+                "source": "Yahoo Finance",
+                "retrieved_at": retrieved_at,
+                "freshness_status": freshness_status,
+                "period_age_days": period_age_days,
+                "status": "available" if values else "insufficient_data",
+                "unit": record.get("currency") or currency or "provider-reported currency",
+                "units": {
+                    key: (
+                        f"{record.get('currency') or currency}/share"
+                        if key.endswith("_eps") and (record.get("currency") or currency)
+                        else "provider-reported currency"
+                    )
+                    for key in values
+                },
+                "values": values,
+                "missing_data_status": "none" if values else "Requested statement fields are unavailable.",
+            })
+
+    provider_metrics: list[dict[str, Any]] = []
+    if is_debt:
+        currency = currency or "provider-reported currency"
+        provider_period = info.get("mostRecentQuarter") or info.get("lastFiscalYearEnd")
+        freshness_status, period_age_days = period_freshness(
+            provider_period,
+            180 if info.get("mostRecentQuarter") else 550,
+        )
+        for name, info_key, unit in (
+            ("total_debt", "totalDebt", currency),
+            ("debt_to_equity", "debtToEquity", "percent_of_equity"),
+            ("interest_coverage", "interestCoverage", "multiple"),
+            ("current_ratio", "currentRatio", "multiple"),
+            ("quick_ratio", "quickRatio", "multiple"),
+        ):
+            value = _number(info.get(info_key))
+            provider_metrics.append({
+                "name": name,
+                "value": value,
+                "unit": unit,
+                "source": "Yahoo Finance",
+                "reporting_period": period_label(provider_period),
+                "retrieved_at": retrieved_at,
+                "freshness_status": freshness_status if value is not None else "unavailable",
+                "period_age_days": period_age_days,
+                "status": "available" if value is not None else "unavailable",
+                "missing_data_status": "none" if value is not None else f"{info_key} was not provided.",
+            })
+
+        if not any(item["name"] == "debt_to_equity" and item["status"] == "available" for item in provider_metrics):
+            for statement in statements:
+                values = statement.get("values") or {}
+                debt = _number(values.get("total_debt"))
+                if debt is None:
+                    debt_parts = [
+                        _number(values.get(key))
+                        for key in ("long_term_debt", "current_debt")
+                    ]
+                    if any(value is not None for value in debt_parts):
+                        debt = sum(value or 0 for value in debt_parts)
+                equity = next(
+                    (
+                        value
+                        for key in (
+                            "stockholders_equity",
+                            "stockholders_equity_including_minority_interest",
+                            "total_stockholder_equity",
+                            "total_equity_gross_minority_interest",
+                        )
+                        if (value := _number(values.get(key))) is not None
+                    ),
+                    None,
+                )
+                if debt is None or equity in (None, 0):
+                    continue
+                provider_metrics.append({
+                    "name": "debt_to_equity_calculated",
+                    "value": debt / equity * 100,
+                    "unit": "percent_of_equity",
+                    "source": "Calculated from Yahoo Finance balance-sheet values",
+                    "reporting_period": statement.get("reporting_period"),
+                    "retrieved_at": retrieved_at,
+                    "freshness_status": statement.get("freshness_status"),
+                    "period_age_days": statement.get("period_age_days"),
+                    "status": "available",
+                    "missing_data_status": "none",
+                })
+                break
+
+    if "growth_rate" in calculations and requested_metric == "quarterly_results":
+        quarterly = sorted(
+            (item for item in statements if item["statement_type"] == "quarterly_income_statement" and item["status"] == "available"),
+            key=lambda item: item.get("reporting_period") or "",
+            reverse=True,
+        )
+        dated_quarters: list[tuple[datetime, dict[str, Any]]] = []
+        for item in quarterly:
+            try:
+                period_date = datetime.fromisoformat(str(item["reporting_period"])[:10])
+            except (TypeError, ValueError):
+                continue
+            dated_quarters.append((period_date, item))
+        for index, (period_date, item) in enumerate(dated_quarters):
+            previous = next(
+                (
+                    candidate
+                    for previous_date, candidate in dated_quarters[index + 1:]
+                    if 330 <= (period_date - previous_date).days <= 400
+                ),
+                None,
+            )
+            if previous is None:
+                continue
+            for key, label in (
+                ("total_revenue", "quarterly_revenue_yoy_growth"),
+                ("net_income", "quarterly_net_income_yoy_growth"),
+                ("operating_income", "quarterly_operating_income_yoy_growth"),
+            ):
+                current_value = _number((item.get("values") or {}).get(key))
+                previous_value = _number((previous.get("values") or {}).get(key))
+                value = (
+                    (current_value - previous_value) / abs(previous_value) * 100
+                    if current_value is not None and previous_value not in (None, 0)
+                    else None
+                )
+                provider_metrics.append({
+                    "name": label,
+                    "value": value,
+                    "unit": "percent",
+                    "source": "Calculated from Yahoo Finance quarterly statements",
+                    "reporting_period": item.get("reporting_period"),
+                    "retrieved_at": retrieved_at,
+                    "freshness_status": item.get("freshness_status"),
+                    "status": "available" if value is not None else "unavailable",
+                    "calculation": "(current quarter - prior-year quarter) / abs(prior-year quarter) * 100",
+                    "missing_data_status": (
+                        "none" if value is not None
+                        else "Current and comparable prior-year quarter values are required."
+                    ),
+                })
+
+    available = any(statement["status"] == "available" for statement in statements) or any(
+        metric["status"] == "available" for metric in provider_metrics
+    )
+    if not available:
+        warnings.append("Yahoo Finance did not provide the requested financial evidence.")
+    return {
+        "symbol": normalized,
+        "source": "Yahoo Finance",
+        "retrieved_at": retrieved_at,
+        "requested_metric": requested_metric,
+        "status": "available" if available else "unavailable",
+        "statements": statements,
+        "metrics": provider_metrics,
+        "missing_data_status": "none" if available and not warnings else "; ".join(warnings),
+        "warnings": warnings,
+    }
+
+
 def score_fundamentals(data: dict[str, Any]) -> dict[str, Any]:
     m = data.get("metrics") or {}
     parts: list[float] = []

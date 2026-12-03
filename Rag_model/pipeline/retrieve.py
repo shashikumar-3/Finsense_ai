@@ -5,9 +5,12 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import logging
+import math
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import re
 from typing import Any
 
 from dotenv import load_dotenv
@@ -34,6 +37,10 @@ load_dotenv(ROOT_ENV_PATH)
 MARKET_TTL_MINUTES = max(int(os.getenv("MARKET_TTL_MINUTES") or 30), 1)
 NEWS_TTL_MINUTES = max(int(os.getenv("NEWS_TTL_MINUTES") or 180), 1)
 CURRENT_NEWS_MAX_AGE_DAYS = 7
+COMPANY_KNOWLEDGE_MIN_SCORE = 0.55
+COMPANY_KNOWLEDGE_MAX_RESULTS = 5
+COMPANY_KNOWLEDGE_MAX_AGE_DAYS = 365
+LOGGER = logging.getLogger(__name__)
 
 
 def _parse_iso_datetime(value: str | None) -> datetime | None:
@@ -227,6 +234,255 @@ def search_by_text_filters(
         }
         for item in items[: max(limit, 1)]
     ]
+
+
+def _plan_field(question_plan: Any, name: str, default: Any = None) -> Any:
+    if isinstance(question_plan, dict):
+        return question_plan.get(name, default)
+    return getattr(question_plan, name, default)
+
+
+def _latest_question(query: str) -> str:
+    marker = "Latest user question:"
+    return str(query or "").split(marker, 1)[-1].strip()
+
+
+def _company_document_types(question_plan: Any) -> list[str]:
+    intent = _plan_field(question_plan, "intent", "")
+    metric = str(_plan_field(question_plan, "requested_metric", "") or "")
+    if intent == "company_business":
+        if metric == "company_disclosures":
+            return ["annual_report", "quarterly_report", "financial_disclosure", "exchange_announcement"]
+        if metric == "management_commentary":
+            return ["annual_report", "quarterly_report", "investor_presentation"]
+        return ["company_profile", "annual_report", "quarterly_report", "investor_presentation"]
+    if intent == "risk_analysis":
+        return ["annual_report", "quarterly_report", "financial_disclosure", "exchange_announcement"]
+    if "quarterly_statements" in (_plan_field(question_plan, "required_evidence", ()) or ()):
+        return ["quarterly_report", "financial_disclosure", "exchange_announcement"]
+    if "financial_statements" in (_plan_field(question_plan, "required_evidence", ()) or ()):
+        return ["annual_report", "quarterly_report", "financial_disclosure"]
+    return ["annual_report", "quarterly_report", "financial_disclosure", "exchange_announcement"]
+
+
+def retrieve_company_knowledge(
+    question_plan: Any,
+    query: str,
+    as_of: datetime | None = None,
+) -> dict[str, Any]:
+    """Retrieve source-attributed company documents relevant to the validated plan."""
+    symbol = str(_plan_field(question_plan, "active_stock", "") or "").strip().upper()
+    required_evidence = _plan_field(question_plan, "required_evidence", ()) or ()
+    base = {
+        "symbol": symbol,
+        "status": "unavailable",
+        "documents": [],
+        "min_relevance_score": COMPANY_KNOWLEDGE_MIN_SCORE,
+        "retrieved_at": datetime.now(timezone.utc).isoformat(),
+        "warnings": [],
+    }
+    if "company_documents" not in required_evidence:
+        return {**base, "status": "not_requested"}
+    if not symbol:
+        return {**base, "warnings": ["No active stock was available for company-document retrieval."]}
+
+    raw_query = _latest_question(query)
+    query_terms = " ".join(
+        part
+        for part in (
+            raw_query,
+            f"intent {_plan_field(question_plan, 'intent', '')}",
+            f"metric {_plan_field(question_plan, 'requested_metric', '')}",
+            f"timeframe {_plan_field(question_plan, 'timeframe', '') or ''}",
+            f"temporal direction {_plan_field(question_plan, 'temporal_direction', '')}",
+            symbol,
+        )
+        if part
+    )
+    where = {
+        "$and": [
+            {"symbol": symbol},
+            {"document_type": {"$in": _company_document_types(question_plan)}},
+        ],
+    }
+    try:
+        from .embed_store import query_store
+
+        candidates = query_store(
+            query_terms,
+            limit=COMPANY_KNOWLEDGE_MAX_RESULTS * 3,
+            where=where,
+            include_embeddings=True,
+            migrate_legacy=False,
+        )
+    except Exception as error:
+        LOGGER.warning(
+            "Company-document vector retrieval failed for %s (%s).",
+            symbol,
+            type(error).__name__,
+        )
+        return {**base, "status": "unavailable", "warnings": ["Company-document retrieval is temporarily unavailable."]}
+
+    valid_candidates = []
+    for candidate in candidates:
+        metadata = candidate.get("metadata") or {}
+        candidate_symbol = str(candidate.get("symbol") or metadata.get("symbol") or "").upper()
+        score = candidate.get("score")
+        try:
+            score = float(score)
+        except (TypeError, ValueError):
+            continue
+        if (
+            candidate_symbol != symbol
+            or str(metadata.get("symbol") or "").upper() != symbol
+            or not math.isfinite(score)
+            or score < COMPANY_KNOWLEDGE_MIN_SCORE
+            or metadata.get("document_type") not in _company_document_types(question_plan)
+            or metadata.get("source_type") not in {"regulator", "company_ir", "secondary_provider"}
+            or not str(candidate.get("text") or "").strip()
+        ):
+            continue
+        if not (
+            metadata.get("document_type")
+            and metadata.get("reporting_period")
+            and metadata.get("publication_date")
+            and metadata.get("source_name")
+            and str(metadata.get("source_url") or "").startswith("https://")
+        ):
+            continue
+        valid_candidates.append(candidate)
+
+    best_chunk_per_document: dict[str, dict[str, Any]] = {}
+    for candidate in valid_candidates:
+        metadata = candidate.get("metadata") or {}
+        key = str(
+            metadata.get("document_id")
+            or "|".join((
+                str(metadata.get("symbol") or ""),
+                str(metadata.get("document_type") or ""),
+                str(metadata.get("reporting_period") or ""),
+                str(metadata.get("source_url") or ""),
+            ))
+        )
+        current = best_chunk_per_document.get(key)
+        if current is None or float(candidate["score"]) > float(current["score"]):
+            best_chunk_per_document[key] = candidate
+    valid_candidates = list(best_chunk_per_document.values())
+
+    if not valid_candidates:
+        status = "low_confidence" if candidates else "empty"
+        message = (
+            "No company documents met the relevance threshold."
+            if candidates else
+            "No indexed company documents matched this stock and document type."
+        )
+        return {**base, "status": status, "warnings": [message]}
+
+    since_match = re.search(r"\bsince\s+(19\d{2}|20\d{2})\b", raw_query, re.IGNORECASE)
+    year_match = re.search(r"\b(19\d{2}|20\d{2})\b", raw_query)
+    requested_year = year_match.group(1) if year_match and not since_match else None
+    requested_since_year = since_match.group(1) if since_match else None
+    if requested_since_year:
+        start_year = int(requested_since_year)
+        valid_candidates = [
+            candidate for candidate in valid_candidates
+            if any(
+                int(year) >= start_year
+                for year in re.findall(
+                    r"(?:19\d{2}|20\d{2})",
+                    str((candidate.get("metadata") or {}).get("reporting_period") or ""),
+                )
+            )
+        ]
+        if not valid_candidates:
+            return {
+                **base,
+                "status": "empty",
+                "warnings": [f"No indexed company document covers a reporting period since {requested_since_year}."],
+            }
+    elif requested_year:
+        valid_candidates = [
+            candidate for candidate in valid_candidates
+            if requested_year in str((candidate.get("metadata") or {}).get("reporting_period") or "")
+        ]
+        if not valid_candidates:
+            return {
+                **base,
+                "status": "empty",
+                "warnings": [f"No indexed company document covers reporting period {requested_year}."],
+            }
+
+    reference_time = as_of or datetime.now(timezone.utc)
+    if reference_time.tzinfo is None:
+        reference_time = reference_time.replace(tzinfo=timezone.utc)
+    documents = []
+    for candidate in valid_candidates:
+        metadata = candidate.get("metadata") or {}
+        try:
+            published = datetime.fromisoformat(str(metadata["publication_date"]).replace("Z", "+00:00"))
+            if published.tzinfo is None:
+                published = published.replace(tzinfo=timezone.utc)
+        except (KeyError, ValueError):
+            continue
+        if published > reference_time + timedelta(days=1):
+            continue
+        age_days = max(0, (reference_time - published).days)
+        documents.append({
+            "symbol": symbol,
+            "document_type": metadata["document_type"],
+            "reporting_period": metadata["reporting_period"],
+            "publication_date": published.date().isoformat(),
+            "retrieved_at": base["retrieved_at"],
+            "evidence_kind": "retrieved_document_text",
+            "source_name": metadata["source_name"],
+            "source_url": metadata["source_url"],
+            "source_type": metadata.get("source_type") or "unknown",
+            "relevance_score": round(float(candidate["score"]), 6),
+            "temporal_status": (
+                "historical" if requested_year or age_days > COMPANY_KNOWLEDGE_MAX_AGE_DAYS else "current"
+            ),
+            "freshness_status": "stale" if age_days > COMPANY_KNOWLEDGE_MAX_AGE_DAYS else "fresh",
+            "text": str(candidate.get("text") or "").strip()[:3500],
+        })
+
+    if not documents:
+        return {**base, "status": "low_confidence", "warnings": ["Matched documents lacked valid publication dates."]}
+
+    documents.sort(
+        key=lambda item: (item["relevance_score"], item["publication_date"]),
+        reverse=True,
+    )
+    documents = documents[:COMPANY_KNOWLEDGE_MAX_RESULTS]
+    source_periods: dict[tuple[str, str], set[str]] = {}
+    for item in documents:
+        key = (item["document_type"], item["reporting_period"])
+        source_periods.setdefault(key, set()).add(item["source_url"])
+    conflict_keys = {key for key, sources in source_periods.items() if len(sources) > 1}
+    for item in documents:
+        key = (item["document_type"], item["reporting_period"])
+        item["possible_source_conflict"] = key in conflict_keys
+
+    warnings = []
+    if any(item["possible_source_conflict"] for item in documents):
+        warnings.append("Multiple source URLs cover the same document type and reporting period; verify any conflicting details.")
+    if all(item["freshness_status"] == "stale" for item in documents):
+        warnings.append("Only older company documents matched; treat them as historical, not current company status.")
+    elif any(item["freshness_status"] == "stale" for item in documents):
+        warnings.append("Some matching company documents are stale and are labelled historical.")
+
+    direction = _plan_field(question_plan, "temporal_direction", "")
+    status = "stale" if all(item["freshness_status"] == "stale" for item in documents) else "available"
+    if requested_year or requested_since_year or direction == "historical":
+        for item in documents:
+            item["temporal_status"] = "historical"
+    return {
+        **base,
+        "status": status,
+        "documents": documents,
+        "warnings": warnings,
+        "requested_reporting_year": requested_year,
+        "requested_since_year": requested_since_year,
+    }
 
 
 def parse_args() -> argparse.Namespace:
