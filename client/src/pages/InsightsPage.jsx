@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { fetchStockIntelligence } from '../api/intelligenceApi'
 import { fetchNseStocks } from '../api/stocksApi'
-import { explainRipple, fetchRippleBriefing, simulateRipple } from '../api/rippleApi'
+import { buildDeterministicRippleExplanation, explainRipple, fetchRippleBriefing, simulateRipple } from '../api/rippleApi'
 import PageHeader from '../components/PageHeader'
 import SectionCard from '../components/SectionCard'
 import { useAuth } from '../context/AuthContext'
@@ -41,13 +41,15 @@ function summarizeStructured(items = []) {
     .map((item) => `${item.label}: ${formatStructuredValue(item.label, item.value)}`).join(' · ')
 }
 
-function deterministicExplanation(result) {
-  const scenario = (result?.scenario?.shocks || []).map((item) => `${item.label || item.key}: ${item.shock} ${item.shockLabel || ''}`).join(', ')
-  const stockRows = (result?.stockImpacts || []).filter((item) => item?.modeledImpactPct !== null && item?.modeledImpactPct !== undefined && Number.isFinite(Number(item.modeledImpactPct)))
-  const rows = stockRows.length ? stockRows : (result?.sectorImpacts || []).filter((item) => item?.modeledImpactPct !== null && item?.modeledImpactPct !== undefined && Number.isFinite(Number(item.modeledImpactPct)))
-  const strongest = [...rows].sort((a, b) => Math.abs(b.modeledImpactPct) - Math.abs(a.modeledImpactPct))[0]
-  const label = strongest ? (strongest.symbol ? `${strongest.symbol}${strongest.sector ? ` (${strongest.sector})` : ''}` : strongest.sector) : null
-  return `Scenario summary: ${scenario || 'No shocks were supplied.'}\n\nStock impact: ${label ? `${label} has a modeled sensitivity of ${formatValue(strongest.modeledImpactPct)}% under this scenario.` : 'No supported stock or sector result is available.'}\n\nWhy it matters: The result applies configured economic transmission assumptions to the selected hypothetical macroeconomic changes. A negative value indicates modeled pressure under these assumptions; a positive value indicates modeled support. This is not an observed return, forecast, or price target.\n\nWhat could change the outcome: Sector metadata, coefficient coverage, current macro baselines, company-specific hedges, and interactions may be unavailable or different from the illustrative model.`
+function rippleCoverageLabel(status) {
+  if (status === 'available') return 'Supported relationships available'
+  if (status === 'partial') return 'Some relationships are unsupported'
+  if (status === 'unavailable') return 'No supported relationship found'
+  return 'Scenario results ready'
+}
+
+function rippleModelBasis() {
+  return 'Configured transmission assumptions'
 }
 
 function MacroCard({ indicator }) {
@@ -139,7 +141,18 @@ function InsightsPage() {
   async function requestRippleExplanation() {
     if (!rippleResult) return
     setRippleAiLoading(true); setRippleError('')
-    try { const { data } = await supabase.auth.getSession(); const result = await explainRipple(rippleResult, { token: data?.session?.access_token, portfolioId: rippleTarget === 'portfolio' ? ripplePortfolioId : '' }); setRippleExplanation(result.fallback ? `${deterministicExplanation(rippleResult)}\n\nAI provider unavailable; deterministic explanation shown from the current simulation.` : result.answer) } catch (requestError) { setRippleExplanation(`${deterministicExplanation(rippleResult)}\n\nAI provider unavailable; this deterministic explanation uses the verified simulation result.`); setRippleError('') } finally { setRippleAiLoading(false) }
+    try {
+      const { data } = await supabase.auth.getSession()
+      const result = await explainRipple(rippleResult, { token: data?.session?.access_token, portfolioId: rippleTarget === 'portfolio' ? ripplePortfolioId : '' })
+      setRippleExplanation(result.fallback ? buildDeterministicRippleExplanation(rippleResult) : result.answer)
+    } catch (requestError) {
+      if (requestError?.name === 'AbortError') return
+      if (Number.isInteger(requestError?.status) && requestError.status < 500) {
+        setRippleError(requestError.message || 'The scenario explanation could not be requested.')
+      } else {
+        setRippleExplanation(buildDeterministicRippleExplanation(rippleResult))
+      }
+    } finally { setRippleAiLoading(false) }
   }
 
   const topHeadlines = isCurrentNews(intelligence?.news) ? intelligence?.news?.top_headlines || [] : []
@@ -152,7 +165,7 @@ function InsightsPage() {
   return <div>
     <PageHeader eyebrow="Insights" title="Actionable intelligence, not just dashboards" description="One concise view of the selected stock, followed by a transparent economic scenario simulator." />
     <SectionCard className="!overflow-visible" title="Stock intelligence" subtitle="Search any supported NSE-listed stock by company name or symbol. The selected stock is shared with the analysis and stock-impact target.">
-      <div className="relative max-w-2xl"><label htmlFor="insights-stock-search" className="mb-2 block text-sm text-slate-300">Search stock</label><div className="relative"><Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" /><input id="insights-stock-search" className="input-shell w-full pl-11" value={stockQuery} placeholder={`${shortSymbolLabel(selectedSymbol)} or company name`} onFocus={() => setSearchOpen(true)} onChange={(event) => { setStockQuery(event.target.value); setSearchOpen(true) }} onKeyDown={handleSearchKeyDown} onBlur={() => window.setTimeout(() => setSearchOpen(false), 120)} aria-controls="insights-stock-results" aria-expanded={searchOpen} />{searchOpen && stockQuery.trim() ? <div id="insights-stock-results" role="listbox" className="absolute left-0 right-0 top-full z-50 mt-2 max-h-72 overflow-y-auto rounded-2xl border border-cyan/30 bg-[#071b18] p-2 shadow-2xl">{searchLoading ? <p className="p-3 text-sm text-slate-400">Searching supported NSE stocks…</p> : searchError ? <p className="p-3 text-sm text-rose-200">{searchError}</p> : stockMatches.length ? stockMatches.map((stock, index) => <button type="button" role="option" aria-selected={index === activeMatch} key={stock.symbol} className={`flex w-full items-center justify-between rounded-xl px-3 py-3 text-left hover:bg-white/10 ${index === activeMatch ? 'bg-white/10' : ''}`} onMouseDown={(event) => event.preventDefault()} onClick={() => chooseStock(stock)}><span className="text-sm text-white">{stock.name || stock.symbol}</span><span className="text-xs text-cyan">{stock.symbol}</span></button>) : <p className="p-3 text-sm text-slate-500">No supported NSE stock matches.</p>}</div> : null}</div></div>
+      <div className="relative max-w-2xl"><label htmlFor="insights-stock-search" className="mb-2 block text-sm text-slate-300">Search stock</label><div className="relative"><Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" /><input id="insights-stock-search" className="input-shell w-full pl-11" value={stockQuery} placeholder={`${shortSymbolLabel(selectedSymbol)} or company name`} onFocus={() => setSearchOpen(true)} onChange={(event) => { setStockQuery(event.target.value); setSearchOpen(true) }} onKeyDown={handleSearchKeyDown} onBlur={() => window.setTimeout(() => setSearchOpen(false), 120)} aria-controls="insights-stock-results" aria-expanded={searchOpen} />{searchOpen && stockQuery.trim() ? <div id="insights-stock-results" role="listbox" className="absolute left-0 right-0 top-full z-50 mt-2 max-h-72 overflow-y-auto rounded-2xl border border-cyan/30 bg-[#071b18] p-2 shadow-2xl">{searchLoading ? <p className="p-3 text-sm text-slate-400">Searching supported NSE stocks…</p> : searchError ? <p className="p-3 text-sm text-rose-200">{searchError}</p> : stockMatches.length ? stockMatches.map((stock, index) => <button type="button" role="option" aria-label={`${stock.name || stock.symbol} ${stock.symbol}`} aria-selected={index === activeMatch} key={stock.symbol} className={`flex w-full items-center justify-between rounded-xl px-3 py-3 text-left hover:bg-white/10 ${index === activeMatch ? 'bg-white/10' : ''}`} onMouseDown={(event) => event.preventDefault()} onClick={() => chooseStock(stock)}><span className="text-sm text-white">{stock.name || stock.symbol}</span><span className="text-xs text-cyan">{stock.symbol}</span></button>) : <p className="p-3 text-sm text-slate-500">No supported NSE stock matches.</p>}</div> : null}</div></div>
       {!searchOpen || !stockQuery.trim() ? <div className="mt-5 flex flex-wrap gap-2">{popularNseSymbols.map((symbol) => <button type="button" key={symbol} onClick={() => chooseStock(symbol)} className={`rounded-xl border px-3 py-2 text-xs ${selectedSymbol === symbol ? 'border-cyan bg-cyan/10 text-white' : 'border-white/10 text-slate-400 hover:text-white'}`}>{symbol}</button>)}</div> : null}
       <div className="mt-6 grid gap-4 lg:grid-cols-[1.1fr_0.9fr]"><div className="rounded-2xl border border-cyan/20 bg-cyan/10 p-5"><p className="text-xs uppercase tracking-[0.2em] text-cyan">Selected stock</p><h2 className="mt-2 font-display text-3xl text-white">{shortSymbolLabel(selectedSymbol)}</h2><p className="mt-3 text-sm leading-7 text-slate-300">{loading ? 'Loading stock intelligence…' : intelligence?.analysis?.recommendation || 'Recommendation unavailable.'}</p>{!loading ? <p className="mt-3 text-xs leading-6 text-slate-400">{summarizeStructured(marketDetails)}{newsDetails.length ? ` · ${summarizeStructured(newsDetails)}` : ''}</p> : null}</div><div className="rounded-2xl border border-white/10 bg-white/[0.03] p-5"><p className="text-xs uppercase tracking-[0.2em] text-cyan">News context</p><p className="mt-3 text-sm leading-7 text-slate-300">{isCurrentNews(intelligence?.news) ? topHeadlines[0]?.headline || intelligence?.news?.overall_sentiment || 'Current news evidence is limited.' : 'Recent company news is unavailable; historical articles are not treated as current evidence.'}</p></div></div>
       {error ? <div className="mt-4 rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200">{error}</div> : null}
@@ -165,7 +178,53 @@ function InsightsPage() {
       <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-3">{SHOCK_FIELDS.map(([key, label, unit, help]) => <label key={key} className="rounded-2xl border border-white/10 bg-white/[0.03] p-4"><span className="text-sm text-white">{label}</span><span className="mt-1 block text-xs text-slate-500">Shock in {unit}; leave blank to exclude.</span><span className="mt-1 block text-xs text-slate-500">{help}</span><input aria-label={`${label} shock`} className="input-shell mt-3 w-full" type="number" step="any" value={rippleShocks[key]} onChange={(event) => setRippleShocks((current) => ({ ...current, [key]: event.target.value }))} /></label>)}</div>
       <div className="mt-5 grid gap-3 md:grid-cols-3"><label className="rounded-2xl border border-white/10 bg-white/[0.03] p-4"><span className="text-xs uppercase tracking-[0.16em] text-slate-500">Target</span><select className="input-shell mt-2 w-full" value={rippleTarget} onChange={(event) => setRippleTarget(event.target.value)}><option value="sectors">Sector impact</option><option value="stock">Selected stock: {selectedSymbol}</option><option value="portfolio" disabled={!portfolios.length}>My portfolio</option></select></label>{rippleTarget === 'sectors' ? <label className="rounded-2xl border border-white/10 bg-white/[0.03] p-4"><span className="text-xs uppercase tracking-[0.16em] text-slate-500">Sector scope</span><select className="input-shell mt-2 w-full" value={sectorScope} onChange={(event) => setSectorScope(event.target.value)}><option value="all">Compare supported sectors</option>{supportedSectors.map((sector) => <option key={sector} value={sector}>{sector}</option>)}</select></label> : null}{rippleTarget === 'portfolio' ? <label className="rounded-2xl border border-white/10 bg-white/[0.03] p-4"><span className="text-xs uppercase tracking-[0.16em] text-slate-500">Portfolio</span><select aria-label="Ripple portfolio" className="input-shell mt-2 w-full" value={ripplePortfolioId} onChange={(event) => setRipplePortfolioId(event.target.value)}>{portfolios.map((portfolio) => <option key={portfolio.id} value={portfolio.id}>{portfolio.name}</option>)}</select></label> : null}<button type="button" className="btn-secondary self-end px-4 py-3 text-sm" onClick={() => { setRippleShocks(EMPTY_SHOCKS); setRippleResult(null); setRippleError(''); setRippleExplanation('') }}><RefreshCw className="mr-2 inline h-4 w-4" />Reset</button></div>
       {rippleError ? <div className="mt-4 rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200">{rippleError}</div> : null}
-      {rippleResult ? <div className="mt-6 space-y-5"><div className="grid gap-4 sm:grid-cols-3"><div className="rounded-2xl border border-aqua/20 bg-aqua/10 p-4"><p className="text-xs uppercase tracking-[0.18em] text-aqua">Model status</p><p className="mt-2 text-xl font-semibold text-white">{rippleResult.status}</p></div><div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4"><p className="text-xs uppercase tracking-[0.18em] text-slate-500">Model version</p><p className="mt-2 text-xl font-semibold text-white">{rippleResult.modelVersion}</p><p className="mt-1 text-xs text-slate-500">{rippleResult.coefficientProvenance || 'provenance unavailable'}</p></div><div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4"><p className="text-xs uppercase tracking-[0.18em] text-slate-500">Portfolio impact</p><p className="mt-2 text-xl font-semibold text-white">{rippleResult.portfolio?.status === 'not_requested' ? 'Not requested' : rippleResult.portfolio?.modeledImpactPct === null ? 'Unavailable' : `${formatValue(rippleResult.portfolio.modeledImpactPct)}%`}</p></div></div><div className="grid gap-6 lg:grid-cols-[1.2fr_0.8fr]"><div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4"><p className="text-sm font-medium text-white">Modeled {rippleTarget === 'stock' ? 'stock' : 'sector'} impact (%)</p><p className="mt-1 text-xs text-slate-500">Positive bars indicate a positive modeled sensitivity; negative bars indicate a negative modeled sensitivity. These are not historical returns.</p>{plottableRippleRows.length ? <div className="mt-3 h-80"><ResponsiveContainer width="100%" height="100%"><BarChart data={plottableRippleRows} layout="vertical" margin={{ left: 20, right: 12 }}><CartesianGrid strokeDasharray="3 3" stroke="#ffffff18" /><XAxis type="number" stroke="#94a3b8" /><YAxis type="category" dataKey="label" width={140} stroke="#94a3b8" tick={{ fontSize: 11 }} /><Tooltip cursor={false} formatter={(value) => [`${formatValue(Number(value))}%`, 'Modeled sensitivity']} contentStyle={{ background: '#071b18', border: '1px solid #ffffff22' }} /><Bar dataKey="modeledImpactPct">{plottableRippleRows.map((item) => <Cell key={item.label} fill={Number(item.modeledImpactPct) >= 0 ? '#2ce57e' : '#fb7185'} />)}</Bar></BarChart></ResponsiveContainer></div> : <div className="mt-6 rounded-2xl border border-dashed border-white/10 p-4 text-sm text-slate-400">No numeric modeled result is available for this target. This is different from a zero impact: the selected stock has no usable sector model or its required metadata is unavailable.</div>}</div><div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4"><p className="text-sm font-medium text-white">How to interpret these results</p><ul className="mt-3 space-y-2 text-sm leading-6 text-slate-400">{(rippleResult.assumptions || []).map((item) => <li key={item}>• {item}</li>)}{(rippleResult.limitations || []).map((item) => <li key={item} className="text-amber-200">• {item}</li>)}</ul></div></div><div className="flex flex-wrap gap-3"><button type="button" className="btn-secondary px-4 py-2 text-sm" onClick={requestRippleExplanation} disabled={rippleAiLoading}>{rippleAiLoading ? 'Explaining…' : 'Explain with AI'}</button>{rippleExplanation ? <div className="basis-full whitespace-pre-line rounded-2xl border border-violet/20 bg-violet/10 p-4 text-sm leading-7 text-slate-300">{rippleExplanation}</div> : null}</div></div> : <p className="mt-5 text-sm text-slate-500">Enter a hypothetical shock and run a scenario. No current macroeconomic readings are assumed.</p>}
+      {rippleResult ? <div className="mt-6 space-y-5">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="rounded-2xl border border-aqua/20 bg-aqua/10 p-4">
+            <p className="text-xs uppercase tracking-[0.18em] text-aqua">Relationship coverage</p>
+            <p className="mt-2 text-xl font-semibold text-white">{rippleCoverageLabel(rippleResult.status)}</p>
+          </div>
+          <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+            <p className="text-xs uppercase tracking-[0.18em] text-slate-500">Model basis</p>
+            <p className="mt-2 text-xl font-semibold text-white">{rippleModelBasis()}</p>
+          </div>
+          {rippleResult.portfolio && rippleResult.portfolio.status !== 'not_requested' ? <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+            <p className="text-xs uppercase tracking-[0.18em] text-slate-500">Weighted portfolio sensitivity</p>
+            <p className="mt-2 text-xl font-semibold text-white">{rippleResult.portfolio.modeledImpactPct === null || rippleResult.portfolio.modeledImpactPct === undefined ? 'Unavailable' : `${formatValue(rippleResult.portfolio.modeledImpactPct)}%`}</p>
+            {rippleResult.portfolio.coveragePct !== null && rippleResult.portfolio.coveragePct !== undefined ? <p className="mt-1 text-xs text-slate-500">Coverage: {formatValue(rippleResult.portfolio.coveragePct)}%</p> : null}
+          </div> : null}
+        </div>
+        <div className="grid gap-6 lg:grid-cols-[1.2fr_0.8fr]">
+          <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+            <p className="text-sm font-medium text-white">Modeled {rippleTarget === 'stock' ? 'stock' : 'sector'} impact (%)</p>
+            <p className="mt-1 text-xs text-slate-500">These are modeled sensitivities relative to the no-shock reference, not historical returns.</p>
+            {plottableRippleRows.length ? <div className="mt-3 h-80">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={plottableRippleRows} layout="vertical" margin={{ left: 20, right: 12 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#ffffff18" />
+                  <XAxis type="number" stroke="#94a3b8" />
+                  <YAxis type="category" dataKey="label" width={140} stroke="#94a3b8" tick={{ fontSize: 11 }} />
+                  <Tooltip cursor={false} formatter={(value) => [`${formatValue(Number(value))}%`, 'Modeled sensitivity']} contentStyle={{ background: '#071b18', border: '1px solid #ffffff22' }} />
+                  <Bar dataKey="modeledImpactPct">
+                    {plottableRippleRows.map((item) => <Cell key={item.label} fill={Number(item.modeledImpactPct) >= 0 ? '#2ce57e' : '#fb7185'} />)}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div> : <div className="mt-6 rounded-2xl border border-dashed border-white/10 p-4 text-sm text-slate-400">No numeric modeled result is available for this target. A missing result is different from zero impact.</div>}
+          </div>
+          <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+            <p className="text-sm font-medium text-white">How to interpret these results</p>
+            <ul className="mt-3 space-y-2 text-sm leading-6 text-slate-400">
+              {(rippleResult.assumptions || []).map((item) => <li key={item}>• {item}</li>)}
+              {(rippleResult.limitations || []).map((item) => <li key={item} className="text-amber-200">• {item}</li>)}
+            </ul>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-3">
+          <button type="button" className="btn-secondary px-4 py-2 text-sm" onClick={requestRippleExplanation} disabled={rippleAiLoading}>{rippleAiLoading ? 'Explaining…' : 'Explain scenario'}</button>
+          {rippleExplanation ? <div className="basis-full whitespace-pre-line rounded-2xl border border-violet/20 bg-violet/10 p-4 text-sm leading-7 text-slate-300">{rippleExplanation}</div> : null}
+        </div>
+      </div> : <p className="mt-5 text-sm text-slate-500">Enter a hypothetical shock and run a scenario. No current macroeconomic readings are assumed.</p>}
     </SectionCard></div>
   </div>
 }

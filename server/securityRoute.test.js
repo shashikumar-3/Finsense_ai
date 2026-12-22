@@ -41,6 +41,16 @@ test('expensive AI and refresh routes reject unauthenticated requests', async ()
     const responses = await Promise.all(requests)
     assert.deepEqual(responses.map((response) => response.status), [401, 401, 401, 401])
 
+    const rippleResponse = await fetch(`${BASE_URL}/api/ripple/simulate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ shocks: [{ key: 'crude_oil', shock: 4 }], sectors: ['Aviation'] }),
+    })
+    assert.equal(rippleResponse.status, 200)
+    const rippleResult = await rippleResponse.json()
+    assert.equal(rippleResult.sectorImpacts[0].modeledImpactPct, -3.2)
+    assert.doesNotMatch(JSON.stringify(rippleResult), /"coefficient":|"coefficientProvenance":|"modelVersion":/)
+
     const malformed = await fetch(`${BASE_URL}/api/agent/respond`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{bad' })
     assert.equal(malformed.status, 400)
     assert.match(malformed.headers.get('content-type') || '', /^application\/json/)

@@ -18,7 +18,7 @@ export async function fetchPortfolioInsights(portfolioId, { summary, analysis, r
   })
   const contentType = response.headers.get('content-type') || ''
   const payload = contentType.includes('application/json') ? await response.json() : null
-  if (!response.ok) throw new Error(payload?.message || 'Portfolio insights are unavailable right now.')
+  if (!response.ok) throw new Error('Portfolio insights are unavailable right now.')
   if (!payload?.success || typeof payload.answer !== 'string') throw new Error('Portfolio insights returned an invalid response.')
   return payload
 }

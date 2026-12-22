@@ -23,7 +23,7 @@ describe('portfolio insights API', () => {
     await expect(fetchPortfolioInsights('p')).rejects.toThrow('session has expired')
     getSession.mockResolvedValue({ data: { session: { access_token: 'token' } }, error: null })
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, headers: { get: () => 'application/json' }, json: async () => ({ message: 'AI unavailable' }) }))
-    await expect(fetchPortfolioInsights('p')).rejects.toThrow('AI unavailable')
+    await expect(fetchPortfolioInsights('p')).rejects.toThrow('Portfolio insights are unavailable right now.')
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, headers: { get: () => 'application/json' }, json: async () => ({ success: true }) }))
     await expect(fetchPortfolioInsights('p')).rejects.toThrow('invalid response')
   })

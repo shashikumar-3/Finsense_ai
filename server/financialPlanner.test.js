@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { futureValue, inflationAdjusted, monthlySummary, projectPlan, calculatePlanner, compareScenarios, simulateLifeEvent, calculateFinancialIndependence } = require('./financialPlanner')
+const { futureValue, inflationAdjusted, monthlySummary, projectPlan, calculatePlanner, compareScenarios, buildPlannerExplanation, simulateLifeEvent, calculateFinancialIndependence } = require('./financialPlanner')
 
 test('future value handles zero return and monthly compounding', () => {
   assert.equal(futureValue(1000, 100, 0, 12), 2200)
@@ -95,4 +95,73 @@ test('goal beyond the household horizon is explicit instead of using the last pr
   const result = calculatePlanner({ profile: { age: 30, retirement_age: 31, expected_return_percent: 8, inflation_percent: 6 }, goals: [{ id: 'goal-2', name: 'Long goal', target_amount: 100000, current_amount: 0, target_date: targetDate }] })
   assert.equal(result.goals[0].status, 'beyond_horizon')
   assert.equal(result.goals[0].projectedAmount, null)
+})
+
+test('planner explanation reflects the calculated assumptions, source inputs, and goal shortfall', () => {
+  const targetDate = new Date(Date.now() + 2 * 365 * 86400000).toISOString().slice(0, 10)
+  const analysis = calculatePlanner({
+    profile: { currency: 'INR', age: 30, retirement_age: 40, monthly_take_home: 50000, essential_monthly_expenses: 20000, monthly_debt_payments: 0, expected_return_percent: 6, inflation_percent: 4 },
+    assets: [{ current_value: 100000, currency: 'INR' }],
+    goals: [{ id: 'goal-short', name: 'Home deposit', target_amount: 10000000, current_amount: 0, monthly_contribution: 1000, target_date: targetDate }],
+  })
+
+  const explanation = buildPlannerExplanation(analysis)
+  assert.match(explanation, /monthly surplus of INR 30,000\.00/)
+  assert.match(explanation, /using profile take-home income/)
+  assert.match(explanation, /6\.00%.*compounded monthly/)
+  assert.match(explanation, /4\.00%/)
+  assert.match(explanation, /INR 1,00,000\.00/)
+  assert.match(explanation, /Home deposit: the model estimates .* toward a target of INR 1,00,00,000\.00, leaving a shortfall of/)
+  assert.match(explanation, /goal-specific monthly contribution; it does not allocate the household surplus/)
+  assert.match(explanation, /does not model market volatility, taxes, fees/)
+  assert.doesNotMatch(explanation, /guaranteed|will reach|deterministic_fallback|Gemini|provider/i)
+})
+
+test('planner explanation calls out missing inputs and defaults actually used', () => {
+  const analysis = calculatePlanner({})
+  const explanation = buildPlannerExplanation(analysis)
+
+  assert.match(explanation, /annual return assumption of 8\.00%/)
+  assert.match(explanation, /annual inflation of 6\.00%/)
+  assert.match(explanation, /Current savings or assets/)
+  assert.match(explanation, /Age or retirement age; missing values use age 30 and retirement age 60/)
+  assert.match(explanation, /Expected annual return; the planner defaulted to 8%/)
+  assert.match(explanation, /Inflation; the planner defaulted to 6%/)
+  assert.match(explanation, /No goals were supplied/)
+})
+
+test('planner explanation keeps unavailable projection values distinct from zero', () => {
+  const explanation = buildPlannerExplanation({
+    currency: 'INR',
+    cashFlow: { income: 0, expenses: 0, surplus: 0 },
+    inputCoverage: { incomeSource: null, expenseSource: null, missingInputs: ['Monthly income'] },
+    totalAssets: 0,
+    assetCoverage: { included: 0, excludedAssets: [], estimated: 0 },
+    projection: {
+      endingNominal: null,
+      endingReal: null,
+      totalContributions: null,
+      investmentGrowth: null,
+      assumptions: {
+        annualReturnPercent: 8,
+        annualInflationPercent: 6,
+        realAnnualReturnPercent: 1.89,
+        monthlyContribution: 0,
+        years: 10,
+      },
+    },
+    goals: [{
+      name: 'Education',
+      status: 'shortfall',
+      projectedAmount: null,
+      targetAmount: 100,
+      shortfall: null,
+    }],
+    emergencyFund: { shortfall: 0 },
+    alerts: [],
+  })
+
+  assert.match(explanation, /no verified monthly surplus or deficit/)
+  assert.match(explanation, /the model estimates unavailable toward a target of INR 100\.00, leaving a shortfall of unavailable/)
+  assert.doesNotMatch(explanation, /INR 0\.00/)
 })

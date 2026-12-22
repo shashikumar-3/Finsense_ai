@@ -31,6 +31,15 @@ const SECTOR_COEFFICIENTS = Object.freeze({
   'Media': { repo_rate: -0.1, cpi_inflation: -0.2, usd_inr: -0.05, crude_oil: -0.05, gdp_growth: 0.4, bond_yield: 0 },
 })
 
+const EXPLANATION_MACRO_LABELS = Object.freeze({
+  repo_rate: 'RBI repo rate',
+  cpi_inflation: 'CPI inflation',
+  usd_inr: 'USD/INR',
+  crude_oil: 'Crude oil',
+  gdp_growth: 'GDP growth',
+  bond_yield: 'Government bond yield',
+})
+
 function finite(value) {
   const number = Number(value)
   return Number.isFinite(number) ? number : null
@@ -155,4 +164,182 @@ function applyPortfolioImpacts(result, holdings = [], quotes = {}, baseCurrency 
   }
 }
 
-module.exports = { MACRO_VARIABLES, MODEL_VERSION, SECTOR_COEFFICIENTS, normalizeScenario, calculateSectorImpact, simulateRipple, applyStockImpacts, applyPortfolioImpacts }
+function formatExplanationNumber(value) {
+  return new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(value)
+}
+
+function formatExplanationShock(shock) {
+  const value = Number(shock?.shock)
+  if (!Number.isFinite(value)) return `${shock?.shock ?? '--'} ${shock?.shockLabel || ''}`.trim()
+  const signedValue = `${value > 0 ? '+' : ''}${formatExplanationNumber(value)}`
+  const unit = String(shock?.unit || '').toLowerCase()
+  if (unit === 'percent' || shock?.shockLabel === '%') return `${signedValue}% relative change`
+  if (unit === 'percentage_points' || shock?.shockLabel === 'percentage points') {
+    return `${signedValue} percentage point${Math.abs(value) === 1 ? '' : 's'}`
+  }
+  if (unit === 'basis_points' || shock?.shockLabel === 'bps') return `${signedValue} bps`
+  return `${signedValue}${shock?.shockLabel ? ` ${shock.shockLabel}` : ''} absolute change`
+}
+
+function explanationMacroLabel(item) {
+  return item?.label || EXPLANATION_MACRO_LABELS[item?.key] || item?.key || 'Macro variable'
+}
+
+function safeExplanationMetadata(value) {
+  if (typeof value !== 'string') return ''
+  const text = value.trim()
+  return text.length <= 80 && !/[:/]{2}/.test(text) && /^[A-Za-z0-9][A-Za-z0-9 .,:()/_+-]*$/.test(text) ? text : ''
+}
+
+function explanationBaselineContext(shock) {
+  const baseline = shock?.baseline
+  if (baseline === null || baseline === undefined || baseline === '' || !Number.isFinite(Number(baseline))) {
+    return 'No baseline supplied; this is a hypothetical shock, not an observed change.'
+  }
+  const provenanceLabels = {
+    user_provided_baseline: 'user-provided baseline',
+    hypothetical_without_observed_baseline: 'hypothetical input',
+  }
+  const rawProvenance = safeExplanationMetadata(shock?.provenance)
+  const provenance = provenanceLabels[shock?.provenance] || (rawProvenance ? rawProvenance.replaceAll('_', ' ') : '')
+  const source = safeExplanationMetadata(shock?.source)
+  const details = [`baseline supplied: ${formatExplanationNumber(Number(baseline))} (unit not specified)`]
+  if (provenance) details.push(`provenance: ${provenance}`)
+  if (source) details.push(`source: ${source}`)
+  return `${details.join('; ')}. This remains a scenario input; the shock is not asserted as observed.`
+}
+
+function isNumericImpact(value) {
+  return value !== null && value !== undefined && Number.isFinite(Number(value))
+}
+
+function buildDeterministicRippleExplanation(result = {}) {
+  const shocks = Array.isArray(result?.scenario?.shocks) ? result.scenario.shocks : []
+  const scenarioText = shocks.map((shock) => `${explanationMacroLabel(shock)}: ${formatExplanationShock(shock)} (${explanationBaselineContext(shock)})`).join('; ')
+  const portfolio = result?.portfolio
+  const hasPortfolioImpact = isNumericImpact(portfolio?.modeledImpactPct)
+  const stockRows = Array.isArray(result?.stockImpacts) ? result.stockImpacts : []
+  const sectorRows = Array.isArray(result?.sectorImpacts) ? result.sectorImpacts : []
+  const numericStocks = hasPortfolioImpact ? [] : stockRows.filter((item) => isNumericImpact(item?.modeledImpactPct))
+  const rows = hasPortfolioImpact ? [] : (numericStocks.length ? numericStocks : sectorRows.filter((item) => isNumericImpact(item?.modeledImpactPct)))
+  const strongest = [...rows].sort((a, b) => Math.abs(Number(b.modeledImpactPct)) - Math.abs(Number(a.modeledImpactPct)))[0]
+  const paragraphs = [`Scenario: ${scenarioText || 'No macro shock details were supplied.'}`]
+  const scenarioByKey = new Map(shocks.map((shock) => [shock.key, shock]))
+
+  if (hasPortfolioImpact) {
+    const coverage = isNumericImpact(portfolio.coveragePct) ? ` Portfolio coverage: ${formatExplanationNumber(Number(portfolio.coveragePct))}%.` : ''
+    paragraphs.push(`Weighted portfolio modeled sensitivity: ${formatExplanationNumber(Number(portfolio.modeledImpactPct))}% relative to the no-shock reference.${coverage} This is not an observed portfolio return or a forecast.`)
+    const contributions = Array.isArray(portfolio.contributions) ? portfolio.contributions.filter((item) => isNumericImpact(item?.contributionPct)) : []
+    if (contributions.length) {
+      paragraphs.push(`Weighted holding contributions: ${contributions.map((item) => `${item.symbol || 'Holding'} ${formatExplanationNumber(Number(item.contributionPct))} percentage points`).join('; ')}.`)
+    }
+  } else if (strongest) {
+    const label = strongest.symbol
+      ? `${strongest.symbol}${strongest.sector ? ` (${strongest.sector})` : ''}`
+      : strongest.sector || 'Selected sector'
+    paragraphs.push(`${label} modeled sensitivity: ${formatExplanationNumber(Number(strongest.modeledImpactPct))}%. This is a modeled sensitivity, not an actual return or forecast.`)
+
+    const sectorRow = strongest.sector
+      ? sectorRows.find((item) => item.sector === strongest.sector)
+      : strongest
+    const contributions = Array.isArray(sectorRow?.contributions) ? sectorRow.contributions : (Array.isArray(strongest.contributions) ? strongest.contributions : [])
+    const modeled = contributions.filter((item) => item?.status === 'modeled' && isNumericImpact(item.contributionPct))
+    for (const contribution of modeled) {
+      const shock = scenarioByKey.get(contribution.key)
+      const variable = explanationMacroLabel(shock || contribution)
+      const shockText = shock ? ` shock (${formatExplanationShock(shock)})` : ' shock'
+      paragraphs.push(`${label} contribution: ${variable}${shockText} contributes ${formatExplanationNumber(Number(contribution.contributionPct))} percentage points to the modeled sensitivity.`)
+
+      const sector = String(sectorRow?.sector || strongest.sector || '').toLowerCase()
+      const shockValue = Number(shock?.shock)
+      const contributionValue = Number(contribution.contributionPct)
+      if (sector === 'aviation' && contribution.key === 'crude_oil' && shock && shockValue > 0 && contributionValue < 0) {
+        paragraphs.push('Transmission context: the supplied positive crude-oil shock and negative Aviation contribution are consistent with modeled oil-cost pressure.')
+      } else if (sector === 'aviation' && contribution.key === 'crude_oil' && shock && shockValue < 0 && contributionValue > 0) {
+        paragraphs.push('Transmission context: the supplied negative crude-oil shock and positive Aviation contribution are consistent with modeled oil-cost relief.')
+      } else if (sector === 'aviation' && contribution.key === 'gdp_growth' && shock && shockValue > 0 && contributionValue > 0) {
+        paragraphs.push('Transmission context: the supplied positive GDP-growth shock and positive Aviation contribution are consistent with modeled demand support.')
+      } else if (sector === 'aviation' && contribution.key === 'gdp_growth' && shock && shockValue < 0 && contributionValue < 0) {
+        paragraphs.push('Transmission context: the supplied negative GDP-growth shock and negative Aviation contribution are consistent with modeled demand pressure.')
+      }
+    }
+
+    const unsupported = contributions.filter((item) => item?.status !== 'modeled')
+    if (unsupported.length) {
+      const missing = unsupported.map((item) => scenarioByKey.get(item.key)?.label || item.key || 'a selected shock')
+      paragraphs.push(`No configured coefficient was available for ${missing.join(', ')}; those shocks were excluded from the modeled sensitivity.`)
+    }
+  } else {
+    paragraphs.push('No numeric stock or sector modeled sensitivity is available. A missing result is not the same as a zero impact.')
+    const unsupported = [...stockRows, ...sectorRows].flatMap((item) => Array.isArray(item?.contributions) ? item.contributions : [])
+      .filter((item) => item?.status !== 'modeled')
+    const missing = [...new Set(unsupported.map((item) => scenarioByKey.get(item.key)?.label || item.key).filter(Boolean))]
+    if (missing.length) paragraphs.push(`No configured coefficient was available for ${missing.join(', ')}; those shocks were excluded.`)
+  }
+
+  paragraphs.push('Interpretation: a modeled sensitivity is the estimated change relative to the no-shock reference after applying the supplied shocks to configured economic relationships. It is not an actual return, observed market move, or forecast.')
+  return paragraphs.join('\n\n')
+}
+
+function projectPublicRippleResult(result = {}) {
+  const projectContributions = (contributions) => (Array.isArray(contributions) ? contributions : []).map((item) => ({
+    key: item.key,
+    status: item.status,
+    shock: item.shock,
+    contributionPct: item.contributionPct,
+  }))
+  const projectImpact = (item) => ({
+    ...(item.symbol ? { symbol: item.symbol } : {}),
+    ...(item.sector ? { sector: item.sector } : {}),
+    status: item.status,
+    modeledImpactPct: item.modeledImpactPct,
+    ...(item.reason ? { reason: item.reason } : {}),
+    ...(Array.isArray(item.contributions) ? { contributions: projectContributions(item.contributions) } : {}),
+  })
+  const portfolio = result.portfolio || {}
+  return {
+    status: result.status,
+    scenario: {
+      shocks: (Array.isArray(result.scenario?.shocks) ? result.scenario.shocks : []).map((shock) => ({
+        key: shock.key,
+        label: shock.label,
+        unit: shock.unit,
+        shockLabel: shock.shockLabel,
+        shock: shock.shock,
+        baseline: shock.baseline,
+        provenance: shock.provenance,
+        source: shock.source,
+        sourceTimestamp: shock.sourceTimestamp,
+      })),
+    },
+    sectorImpacts: (Array.isArray(result.sectorImpacts) ? result.sectorImpacts : []).map(projectImpact),
+    stockImpacts: (Array.isArray(result.stockImpacts) ? result.stockImpacts : []).map(projectImpact),
+    portfolio: {
+      status: portfolio.status,
+      ...(portfolio.baseCurrency ? { baseCurrency: portfolio.baseCurrency } : {}),
+      modeledImpactPct: portfolio.modeledImpactPct,
+      coveragePct: portfolio.coveragePct,
+      contributions: (Array.isArray(portfolio.contributions) ? portfolio.contributions : []).map((item) => ({
+        symbol: item.symbol,
+        contributionPct: item.contributionPct,
+      })),
+      ...(Array.isArray(portfolio.unavailable) ? { unavailable: portfolio.unavailable.map((item) => ({ symbol: item.symbol, reason: item.reason })) } : {}),
+      reasons: Array.isArray(portfolio.reasons) ? portfolio.reasons : [],
+    },
+    assumptions: Array.isArray(result.assumptions) ? result.assumptions : [],
+    limitations: Array.isArray(result.limitations) ? result.limitations : [],
+  }
+}
+
+module.exports = {
+  MACRO_VARIABLES,
+  MODEL_VERSION,
+  SECTOR_COEFFICIENTS,
+  normalizeScenario,
+  calculateSectorImpact,
+  simulateRipple,
+  applyStockImpacts,
+  applyPortfolioImpacts,
+  buildDeterministicRippleExplanation,
+  projectPublicRippleResult,
+}

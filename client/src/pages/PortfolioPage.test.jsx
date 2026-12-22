@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fetchPortfolioInsights } from '../api/portfolioInsightsApi'
 import PortfolioPage from './PortfolioPage'
 
 const state = {
@@ -82,6 +83,10 @@ vi.mock('../api/intelligenceApi', () => ({
   fetchStockIntelligence: vi.fn().mockResolvedValue({ found: false, document: null }),
 }))
 
+vi.mock('../api/portfolioInsightsApi', () => ({
+  fetchPortfolioInsights: vi.fn(),
+}))
+
 vi.mock('../components/Charts', () => ({
   AllocationChart: () => <div data-testid="allocation-chart">Allocation chart</div>,
 }))
@@ -130,5 +135,27 @@ describe('PortfolioPage portfolio isolation and switching', () => {
     await waitFor(() => expect(selector).toHaveValue('portfolio-a'))
     expect((await screen.findAllByText('TCS')).length).toBeGreaterThan(0)
     expect(screen.queryByText('INFY')).not.toBeInTheDocument()
+  })
+
+  it('does not expose provider identifiers, operational status, or metadata as prose', async () => {
+    fetchPortfolioInsights.mockResolvedValue({
+      success: true,
+      answer: 'Conclusion: The supplied figures support a current exposure read.\n\nInterpretation: Current values are available.\n\nCaveats: This is not a forecast.',
+      generatedAt: '2026-10-20T00:00:00Z',
+      provider: 'Gemini',
+      model: 'gemini-test',
+      limitations: ['Provider unavailable; deterministic fallback was used.'],
+    })
+    renderPage()
+    const selector = await screen.findByRole('combobox', { name: 'Select portfolio' })
+    fireEvent.change(selector, { target: { value: 'portfolio-a' } })
+    await screen.findAllByText('TCS')
+    const generateButton = screen.getByRole('button', { name: 'Generate insights' })
+    await waitFor(() => expect(generateButton).toBeEnabled())
+    fireEvent.click(generateButton)
+
+    expect(await screen.findByText(/Conclusion: The supplied figures support/)).toBeInTheDocument()
+    expect(screen.queryByText(/Gemini|gemini-test|Provider unavailable|fallback was used/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Generated 2026|generated ai|status:/i)).not.toBeInTheDocument()
   })
 })

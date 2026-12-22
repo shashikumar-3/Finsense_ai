@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { applyPortfolioImpacts, applyStockImpacts, normalizeScenario, simulateRipple } = require('./rippleAnalysis')
+const { applyPortfolioImpacts, applyStockImpacts, buildDeterministicRippleExplanation, normalizeScenario, projectPublicRippleResult, simulateRipple } = require('./rippleAnalysis')
 
 test('normalizes units, preserves provenance, and is deterministic', () => {
   const input = { shocks: [{ key: 'repo_rate', shock: 1, baseline: 6.5 }, { key: 'usd_inr', shock: 5 }] }
@@ -19,6 +19,107 @@ test('calculates positive, negative, combined, and unsupported sector impacts', 
   assert.equal(result.sectorImpacts[2].status, 'unavailable')
   const combined = simulateRipple({ shocks: [{ key: 'gdp_growth', shock: 2 }, { key: 'repo_rate', shock: -1 }], sectors: ['Automobile'] })
   assert.equal(combined.sectorImpacts[0].modeledImpactPct, 1.45)
+})
+
+test('explains the oil and GDP contributions for the Aviation screenshot scenario', () => {
+  const result = simulateRipple({
+    shocks: [{ key: 'crude_oil', shock: 4 }, { key: 'gdp_growth', shock: 1 }],
+    sectors: ['Aviation'],
+  })
+  const explanation = buildDeterministicRippleExplanation(result)
+
+  assert.equal(result.sectorImpacts[0].modeledImpactPct, -2.75)
+  assert.match(explanation, /Crude oil: \+4% relative change/)
+  assert.match(explanation, /GDP growth: \+1 percentage point/)
+  assert.match(explanation, /Aviation modeled sensitivity: -2\.75%/)
+  assert.match(explanation, /Crude oil shock \(\+4% relative change\) contributes -3\.2 percentage points/)
+  assert.match(explanation, /GDP growth shock \(\+1 percentage point\) contributes 0\.45 percentage points/)
+  assert.match(explanation, /modeled oil-cost pressure/)
+  assert.match(explanation, /modeled demand support/)
+  assert.match(explanation, /not an actual return or forecast/)
+  assert.match(explanation, /relative to the no-shock reference/)
+  assert.doesNotMatch(explanation, /coefficient -0\.8|coefficient 0\.45/)
+})
+
+test('explains missing coefficients without inventing GDP transmission', () => {
+  const result = simulateRipple({
+    shocks: [{ key: 'crude_oil', shock: 4 }, { key: 'gdp_growth', shock: 1 }],
+    sectors: ['Aviation'],
+    coefficientRegistry: { Aviation: { crude_oil: -0.8 } },
+  })
+  const explanation = buildDeterministicRippleExplanation(result)
+
+  assert.match(explanation, /No configured coefficient was available for GDP growth/)
+  assert.match(explanation, /modeled oil-cost pressure/)
+  assert.doesNotMatch(explanation, /modeled demand support/)
+})
+
+test('prefers weighted portfolio sensitivity and coverage over constituent impacts', () => {
+  const explanation = buildDeterministicRippleExplanation({
+    scenario: { shocks: [{ key: 'crude_oil', label: 'Crude oil', shock: 4, unit: 'percent' }] },
+    stockImpacts: [{ symbol: 'TCS', sector: 'Aviation', modeledImpactPct: -8 }],
+    sectorImpacts: [{ sector: 'Aviation', modeledImpactPct: -8 }],
+    portfolio: { status: 'partial', modeledImpactPct: -1.5, coveragePct: 66.6667, contributions: [{ symbol: 'TCS', contributionPct: -1.5 }] },
+  })
+
+  assert.match(explanation, /Weighted portfolio modeled sensitivity: -1\.5% relative to the no-shock reference/)
+  assert.match(explanation, /Portfolio coverage: 66\.67%/)
+  assert.doesNotMatch(explanation, /TCS \(Aviation\) modeled sensitivity/)
+})
+
+test('describes a supplied baseline without inventing units or treating the shock as observed', () => {
+  const explanation = buildDeterministicRippleExplanation({
+    scenario: {
+      shocks: [{
+        key: 'crude_oil',
+        shock: 4,
+        unit: 'percent',
+        baseline: 80,
+        provenance: 'user_provided_baseline',
+        source: 'Energy bulletin',
+        sourceTimestamp: '2026-12-01T10:00:00Z',
+      }],
+    },
+    sectorImpacts: [],
+  })
+
+  assert.match(explanation, /baseline supplied: 80 \(unit not specified\)/)
+  assert.match(explanation, /provenance: user-provided baseline/)
+  assert.match(explanation, /source: Energy bulletin/)
+  assert.match(explanation, /shock is not asserted as observed/)
+  assert.doesNotMatch(explanation, /2026-12-01|http/)
+})
+
+test('public projection keeps UI result facts while stripping formula and version internals', () => {
+  const withSectorImpacts = simulateRipple({
+    shocks: [{ key: 'crude_oil', shock: 4 }],
+    sectors: ['Aviation'],
+  })
+  const withStockImpacts = applyStockImpacts(withSectorImpacts, [{ symbol: 'AVIATION', sector: 'Aviation' }])
+  const internal = applyPortfolioImpacts(
+    withStockImpacts,
+    [{ symbol: 'AVIATION', quantity: 1, currency: 'INR' }],
+    { AVIATION: { price: 100, currency: 'INR' } },
+    'INR',
+  )
+  const projected = projectPublicRippleResult(internal)
+  const publicJson = JSON.stringify(projected)
+
+  assert.equal(projected.status, 'available')
+  assert.equal(projected.scenario.shocks[0].unit, 'percent')
+  assert.equal(projected.sectorImpacts[0].modeledImpactPct, -3.2)
+  assert.deepEqual(projected.sectorImpacts[0].contributions[0], {
+    key: 'crude_oil',
+    status: 'modeled',
+    shock: 4,
+    contributionPct: -3.2,
+  })
+  assert.equal(projected.portfolio.modeledImpactPct, -3.2)
+  assert.deepEqual(projected.portfolio.contributions[0], { symbol: 'AVIATION', contributionPct: -3.2 })
+  assert.equal(Object.prototype.hasOwnProperty.call(projected.portfolio, 'modeledValue'), false)
+  assert.ok(projected.assumptions.length)
+  assert.ok(projected.limitations.length)
+  assert.doesNotMatch(publicJson, /"coefficient":|"coefficientProvenance":|"modelVersion":/)
 })
 
 test('rejects malformed, unsupported, duplicate, and extreme inputs', () => {

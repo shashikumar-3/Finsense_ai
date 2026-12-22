@@ -44,7 +44,7 @@ def _pipeline_module(name: str):
 
 def _company_knowledge_for_plan(question_plan: Any, query: str) -> dict[str, Any] | None:
     required_evidence = tuple(getattr(question_plan, "required_evidence", ()) or ())
-    if "company_documents" not in required_evidence:
+    if not {"company_documents", "industry_data"}.intersection(required_evidence):
         return None
     try:
         return _pipeline_module("retrieve").retrieve_company_knowledge(question_plan, query)
@@ -54,11 +54,14 @@ def _company_knowledge_for_plan(question_plan: Any, query: str) -> dict[str, Any
             getattr(question_plan, "active_stock", "unknown"),
             type(error).__name__,
         )
+        warnings = ["Company-document retrieval is temporarily unavailable."]
+        if "industry_data" in required_evidence:
+            warnings.append("Industry research retrieval is temporarily unavailable.")
         return {
             "symbol": getattr(question_plan, "active_stock", ""),
             "status": "unavailable",
             "documents": [],
-            "warnings": ["Company-document retrieval is temporarily unavailable."],
+            "warnings": warnings,
         }
 
 
@@ -195,8 +198,18 @@ def _selective_evidence_for_plan(question_plan: Any) -> dict[str, Any] | None:
             ),
         }
 
-    if intent == "company_business":
+    if intent in {"company_business", "industry_growth", "company_catalyst"}:
         return {"kind": "company_knowledge"}
+
+    if intent == "financial_impact":
+        return {
+            "kind": "financial_impact",
+            "financial_evidence": fetch_selective_fundamental_evidence(
+                symbol,
+                "quarterly_results",
+                calculations=calculations,
+            ),
+        }
 
     return None
 

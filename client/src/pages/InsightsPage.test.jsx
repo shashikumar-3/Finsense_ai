@@ -6,7 +6,12 @@ import { explainRipple, fetchRippleBriefing, simulateRipple } from '../api/rippl
 import { fetchNseStocks } from '../api/stocksApi'
 
 vi.mock('../api/intelligenceApi', () => ({ fetchStockIntelligence: vi.fn() }))
-vi.mock('../api/rippleApi', () => ({ simulateRipple: vi.fn(), explainRipple: vi.fn(), fetchRippleBriefing: vi.fn() }))
+vi.mock('../api/rippleApi', async (importOriginal) => ({
+  ...await importOriginal(),
+  simulateRipple: vi.fn(),
+  explainRipple: vi.fn(),
+  fetchRippleBriefing: vi.fn(),
+}))
 vi.mock('../api/stocksApi', () => ({ fetchNseStocks: vi.fn() }))
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'user-1' } }) }))
 vi.mock('../lib/supabase', () => ({
@@ -49,7 +54,9 @@ describe('Insights economic ripple simulator', () => {
       expect.objectContaining({ shocks: [{ key: 'crude_oil', shock: 10 }], target: { type: 'sectors' } }),
       expect.anything(),
     ))
-    expect(await screen.findByText('ripple-heuristic-v1')).toBeInTheDocument()
+    expect(await screen.findByText('Configured transmission assumptions')).toBeInTheDocument()
+    expect(screen.queryByText('ripple-heuristic-v1')).not.toBeInTheDocument()
+    expect(screen.queryByText('Not requested')).not.toBeInTheDocument()
     expect(screen.getByText(/Modeled sector impact/)).toBeInTheDocument()
   })
 
@@ -89,9 +96,73 @@ describe('Insights economic ripple simulator', () => {
     fireEvent.change(screen.getByDisplayValue(/Sector impact/), { target: { value: 'stock' } })
     fireEvent.click(screen.getByRole('button', { name: /run scenario/i }))
     await waitFor(() => expect(simulateRipple).toHaveBeenCalled())
-    fireEvent.click(await screen.findByRole('button', { name: /explain with ai/i }))
-    expect(await screen.findByText(/No supported stock or sector result is available/)).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: /explain scenario/i }))
+    expect(await screen.findByText(/No numeric stock or sector result is available/)).toBeInTheDocument()
     expect(screen.queryByText('generic fallback text')).not.toBeInTheDocument()
+  })
+
+  it('shows a shock- and contribution-grounded explanation without provider status text', async () => {
+    simulateRipple.mockResolvedValueOnce({
+      success: true,
+      scenario: { shocks: [{ key: 'crude_oil', label: 'Crude oil', shock: 4, unit: 'percent' }, { key: 'gdp_growth', label: 'GDP growth', shock: 1, unit: 'percentage_points' }] },
+      sectorImpacts: [{
+        sector: 'Aviation',
+        modeledImpactPct: -2.75,
+        contributions: [
+          { key: 'crude_oil', status: 'modeled', coefficient: -0.8, contributionPct: -3.2 },
+          { key: 'gdp_growth', status: 'modeled', coefficient: 0.45, contributionPct: 0.45 },
+        ],
+      }],
+      stockImpacts: [],
+      portfolio: { status: 'not_requested', modeledImpactPct: null, contributions: [] },
+      assumptions: ['Coefficients are illustrative economic transmission assumptions.'],
+      limitations: ['Effects are additive.'],
+    })
+    explainRipple.mockResolvedValueOnce({ success: true, fallback: true, answer: 'AI provider unavailable; generic text.' })
+    render(<InsightsPage />)
+    fireEvent.change(await screen.findByLabelText('Crude oil shock'), { target: { value: '4' } })
+    fireEvent.change(screen.getByLabelText('GDP growth shock'), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: /run scenario/i }))
+    await waitFor(() => expect(simulateRipple).toHaveBeenCalled())
+
+    fireEvent.click(await screen.findByRole('button', { name: /explain scenario/i }))
+    expect(await screen.findByText(/Aviation modeled sensitivity: -2\.75%/)).toBeInTheDocument()
+    expect(screen.getByText(/Crude oil: \+4% relative change/)).toBeInTheDocument()
+    expect(screen.getByText(/GDP growth: \+1 percentage point/)).toBeInTheDocument()
+    expect(screen.getByText(/modeled oil-cost pressure/)).toBeInTheDocument()
+    expect(screen.getByText(/modeled demand support/)).toBeInTheDocument()
+    expect(screen.queryByText(/provider unavailable/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/coefficient -0\.8/i)).not.toBeInTheDocument()
+    expect(screen.getByText(/not an observed return or a forecast/i)).toBeInTheDocument()
+  })
+
+  it('uses the deterministic explanation when the explanation request rejects', async () => {
+    simulateRipple.mockResolvedValueOnce({
+      success: true,
+      scenario: { shocks: [{ key: 'crude_oil', label: 'Crude oil', shock: 4, unit: 'percent' }] },
+      sectorImpacts: [{ sector: 'Aviation', modeledImpactPct: -3.2, contributions: [{ key: 'crude_oil', status: 'modeled', coefficient: -0.8, contributionPct: -3.2 }] }],
+      stockImpacts: [],
+      portfolio: { status: 'not_requested', modeledImpactPct: null, contributions: [] },
+    })
+    explainRipple.mockRejectedValueOnce(new Error('provider is offline'))
+    render(<InsightsPage />)
+    fireEvent.change(await screen.findByLabelText('Crude oil shock'), { target: { value: '4' } })
+    fireEvent.click(screen.getByRole('button', { name: /run scenario/i }))
+    await waitFor(() => expect(simulateRipple).toHaveBeenCalled())
+    fireEvent.click(await screen.findByRole('button', { name: /explain scenario/i }))
+    expect(await screen.findByText(/Aviation modeled sensitivity: -3\.2%/)).toBeInTheDocument()
+    expect(screen.queryByText(/provider is offline/i)).not.toBeInTheDocument()
+  })
+
+  it('surfaces a not-found explanation error instead of fabricating a fallback', async () => {
+    explainRipple.mockRejectedValueOnce(Object.assign(new Error('Portfolio not found.'), { status: 404 }))
+    render(<InsightsPage />)
+    fireEvent.change(await screen.findByLabelText('Crude oil shock'), { target: { value: '4' } })
+    fireEvent.click(screen.getByRole('button', { name: /run scenario/i }))
+    await waitFor(() => expect(simulateRipple).toHaveBeenCalled())
+    fireEvent.click(await screen.findByRole('button', { name: /explain scenario/i }))
+    expect(await screen.findByText('Portfolio not found.')).toBeInTheDocument()
+    expect(screen.queryByText(/Scenario: Crude oil/)).not.toBeInTheDocument()
   })
 
 })

@@ -20,6 +20,9 @@ Intent = Literal[
     "technical_analysis",
     "news",
     "company_business",
+    "industry_growth",
+    "company_catalyst",
+    "financial_impact",
     "comparison",
     "macro_impact",
     "risk_analysis",
@@ -38,6 +41,9 @@ _INTENTS = {
     "technical_analysis",
     "news",
     "company_business",
+    "industry_growth",
+    "company_catalyst",
+    "financial_impact",
     "comparison",
     "macro_impact",
     "risk_analysis",
@@ -55,6 +61,7 @@ _EVIDENCE_CATEGORIES = {
     "quarterly_statements",
     "news",
     "company_documents",
+    "industry_data",
     "peer_metrics",
     "macro_data",
     "dividend_data",
@@ -84,8 +91,8 @@ _WORD_NUMBERS = {
     "twelve": 12,
 }
 _FOLLOW_UP_START = re.compile(
-    r"^(?:and\b|what about\b|how about\b|what if\b|over that\b|for that\b|"
-    r"then\b|it\b|its\b|this\b|that\b)",
+    r"^(?:and\b|what about\b|how about\b|how much\b|what if\b|over that\b|for that\b|"
+    r"then\b|it\b|its\b|this\b|that\b|what (?:could|might|would) make it\b)",
     re.IGNORECASE,
 )
 
@@ -222,6 +229,12 @@ def _temporal_direction(text: str, metric: str, timeframe: str | None) -> Tempor
     if future:
         return "future"
 
+    if re.search(r"\b(current\w*|currently|now|today|latest|at present|right now)\b", text) and re.search(
+        r"\b(fall\w*|fell|drop\w*|declin\w*|down|lose|losing|slid|slide|plung\w*|mov(?:e|ing|ement)|ris(?:e|ing)|rose|gaining)\b",
+        text,
+    ):
+        return "current"
+
     historical = re.search(
         r"\b(historical\w*|last|past|previous|since|ago|performed|returned|"
         r"fall\w*|fell|fallen|drop\w*|dropped|declin\w*|rose|risen|increas\w*|decreas\w*|was|were|"
@@ -244,6 +257,40 @@ def _temporal_direction(text: str, metric: str, timeframe: str | None) -> Tempor
 
 def _classify_question(text: str, timeframe: str | None) -> tuple[Intent, str, tuple[str, ...]]:
     lowered = text.lower()
+    industry_question = re.search(
+        r"\b(data[- ]cent(?:er|re)s?|cloud|artificial intelligence|ai|"
+        r"renewable energy|industry|sector|market demand)\b",
+        lowered,
+    )
+    industry_risk = re.search(
+        r"\b(risk|risks|danger|concern|downside|threat|competition)\b",
+        lowered,
+    )
+    opportunity_financial_metric = re.search(
+        r"\b(revenue|earnings|profit(?:ability)?|margin|capex|capital expenditure|"
+        r"funding|cash flow|contribution|financial impact)\b",
+        lowered,
+    )
+    if industry_question and industry_risk:
+        return "risk_analysis", "business_and_market_risks", ()
+    if industry_question and opportunity_financial_metric:
+        return "financial_impact", "opportunity_financial_impact", ()
+    if industry_question and re.search(
+        r"\b(benefit|benefits|help|affect|impact|capitalize|capitalise|opportunit\w*|catalyst|"
+        r"exposure|expand\w*|expansion|capacity|commission\w*|facility|"
+        r"facilities|contract|order book|growth driver)\b",
+        lowered,
+    ):
+        return "company_catalyst", "industry_opportunity", ()
+    if industry_question and not re.search(
+        r"\b(stock|share price|stock price|price target)\b",
+        lowered,
+    ) and re.search(
+        r"\b(growth|grow\w*|outlook|forecast|demand|market size|trend)\b",
+        lowered,
+    ):
+        return "industry_growth", "industry_growth", ()
+
     current_time = re.search(
         r"\b(current\w*|currently|now|today|latest|at present|right now)\b",
         lowered,
@@ -265,11 +312,15 @@ def _classify_question(text: str, timeframe: str | None) -> tuple[Intent, str, t
     if re.search(
         r"\b(business model|business operations?|how (?:does|do) .{0,50} make money|"
         r"how .{0,40} generate(?:s)? revenue|revenue segments?|revenue composition|"
-        r"business segments?|major businesses|management (?:commentary|say|says|said|discussion|view|outlook)|"
+        r"business segments?|segment analysis|major businesses|management (?:commentary|say|says|said|discussion|view|outlook)|"
         r"annual report|quarterly report|company disclosures?|what does .{0,40} do)\b",
         lowered,
     ):
         metric = (
+            "segment_analysis" if re.search(
+                r"\b(segment analysis|business segments?|revenue segments?|revenue composition)\b",
+                lowered,
+            ) else
             "management_commentary" if re.search(
                 r"\bmanagement (?:commentary|say|says|said|discussion|view|outlook)\b",
                 lowered,
@@ -278,10 +329,30 @@ def _classify_question(text: str, timeframe: str | None) -> tuple[Intent, str, t
             "business_model"
         )
         return "company_business", metric, ()
+    if re.search(
+        r"\b(expansion plans?|operational capacity|commission\w*|facilities|facility|"
+        r"customer contracts?|contracts?|order book|partnerships?)\b",
+        lowered,
+    ):
+        metric = (
+            "commercial_pipeline"
+            if re.search(r"\b(customer contracts?|contracts?|order book|partnerships?)\b", lowered)
+            else "expansion_plans"
+            if re.search(r"\b(expansion plans?)\b", lowered)
+            else "operational_capacity"
+        )
+        return "company_business", metric, ()
     if re.search(r"\b(competitor|competitors|competition|market share)\b", lowered):
         return "company_business", "competitors", ()
+    if re.search(r"\b(hype|attention|buzz|speculation|speculative)\b", lowered):
+        return "news", "hype_sentiment", ()
     if re.search(r"\b(news|headlines?|articles?|sentiment|catalysts?)\b", lowered):
         return "news", "news_sentiment", ()
+    if current_time and re.search(
+        r"\b(fall\w*|fell|drop\w*|declin\w*|down|lose|losing|slid|slide|plung\w*|mov(?:e|ing|ement)|ris(?:e|ing)|rose|gaining)\b",
+        lowered,
+    ):
+        return "current_analysis", "price_movement_explanation", ()
     if re.search(r"\b(move|movement|entry|stop[- ]loss|trade)\b", lowered) and re.search(
         r"\b(week|day|short[- ]term|wait|2[-–]3%)\b",
         lowered,
@@ -337,7 +408,13 @@ def _classify_question(text: str, timeframe: str | None) -> tuple[Intent, str, t
         if current_time or not timeframe:
             return "current_analysis", "current_performance", ()
     if re.search(r"\b(forecast|predict\w*|outlook|future|could happen|price target|"
-                 r"what might|what will|scenario)\b", lowered):
+                 r"what (?:could|might|will|would)|how (?:could|might|will|would)|"
+                 r"where (?:could|might|will|would)|scenario)\b", lowered) or (
+        timeframe
+        and not historical_time
+        and re.search(r"\b(price|share|stock|value)\b", lowered)
+        and re.search(r"\b(after|within|in|next|by)\b", lowered)
+    ):
         return "future_outlook", "future_outlook", ()
     if re.search(r"\b(price|currently|current|now|today|market snapshot|performing)\b", lowered):
         return "current_analysis", "current_performance", ()
@@ -360,6 +437,9 @@ def _evidence_and_calculations(
         "technical_analysis": ("technical_indicators", "historical_prices"),
         "news": ("news",),
         "company_business": ("company_documents",),
+        "industry_growth": ("industry_data",),
+        "company_catalyst": ("company_documents", "industry_data"),
+        "financial_impact": ("company_documents", "industry_data", "quarterly_statements"),
         "comparison": ("peer_metrics", "fundamentals", "market_snapshot"),
         "macro_impact": ("macro_data", "fundamentals"),
         "risk_analysis": ("fundamentals", "technical_indicators", "news", "company_documents"),
@@ -368,6 +448,14 @@ def _evidence_and_calculations(
     evidence = list(evidence_by_intent[intent])
     requested_calculations = list(calculations)
 
+    if metric == "price_movement_explanation":
+        evidence.extend(("historical_prices", "news"))
+
+    if intent == "risk_analysis" and re.search(
+        r"\b(data[- ]cent(?:er|re)s?|cloud|industry|sector|market demand)\b",
+        text,
+    ):
+        evidence.append("industry_data")
     if metric in {"debt_metrics", "quarterly_debt_metrics"}:
         evidence = ["financial_statements"]
         if metric == "quarterly_debt_metrics":
@@ -430,7 +518,28 @@ def _single_deterministic_plan(query: str, active_stock: str, allow_history: boo
     if previous_query and allow_history:
         previous = _deterministic_plan(previous_query, active_stock, allow_history=False)
         if is_follow_up:
-            if metric == "general":
+            opportunity_follow_up = previous.intent in {
+                "industry_growth",
+                "company_catalyst",
+                "financial_impact",
+            }
+            financial_follow_up = re.search(
+                r"\b(revenue|earnings|profit(?:ability)?|margin|capex|capital expenditure|"
+                r"funding|cash flow|contribution|financial impact)\b",
+                lowered,
+            )
+            if opportunity_follow_up and financial_follow_up and (
+                metric in {"general", "future_outlook"}
+                or (intent == "fundamentals" and metric == "financial_metrics")
+            ):
+                intent = "financial_impact"
+                metric = "opportunity_financial_impact"
+                calculations = ()
+            elif metric == "general":
+                intent = previous.intent
+                metric = previous.requested_metric
+                calculations = previous.calculations
+            elif opportunity_follow_up and intent == "future_outlook":
                 intent = previous.intent
                 metric = previous.requested_metric
                 calculations = previous.calculations
@@ -550,6 +659,8 @@ def _question_understanding_prompt(query: str, active_stock: str) -> str:
             "Return one JSON object only. Do not answer the financial question.",
             "Understand the full latest question and conversation context.",
             "A timeframe alone never determines historical versus future intent.",
+            "Questions about industry growth, a selected company's exposure or catalysts, and the financial impact of an opportunity are not stock-price forecasts.",
+            "Company catalysts and financial impact require company_documents; use industry_data for dated industry claims and never infer company revenue from industry growth.",
             "Use the selected active stock exactly as supplied; do not switch it.",
             "Set ambiguity_status to needs_clarification when direction, subject, or reference cannot be resolved.",
             "Allowed intent values: " + ", ".join(sorted(_INTENTS)),
@@ -630,6 +741,15 @@ def _parse_llm_plan(
     if intent == "historical_performance" and "historical_prices" not in validated_evidence:
         return None
     if intent in {"company_business", "risk_analysis"} and "company_documents" not in validated_evidence:
+        return None
+    required_evidence_by_intent = {
+        "industry_growth": {"industry_data"},
+        "company_catalyst": {"company_documents", "industry_data"},
+        "financial_impact": {"company_documents", "industry_data", "quarterly_statements"},
+    }
+    if not required_evidence_by_intent.get(intent, set()).issubset(validated_evidence):
+        return None
+    if "industry_data" in deterministic.required_evidence and "industry_data" not in validated_evidence:
         return None
     if metric in {"debt_metrics", "quarterly_debt_metrics"} and "financial_statements" not in validated_evidence:
         return None
@@ -724,7 +844,15 @@ def legacy_intent_flags(plan: QuestionPlan) -> dict[str, object]:
         "fundamentals": plan.intent == "fundamentals",
         "technicals": plan.intent == "technical_analysis",
         "news": plan.intent == "news",
+        "industry_growth": plan.intent == "industry_growth",
+        "company_catalyst": plan.intent == "company_catalyst",
+        "financial_impact": plan.intent == "financial_impact",
         "risks": plan.intent == "risk_analysis",
         "macro": plan.intent == "macro_impact",
-        "company_business": plan.intent == "company_business",
+        "company_business": plan.intent in {
+            "company_business",
+            "industry_growth",
+            "company_catalyst",
+            "financial_impact",
+        },
     }

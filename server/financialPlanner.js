@@ -106,6 +106,12 @@ function calculatePlanner(input = {}) {
   const income = recorded.income > 0 ? recorded.income : profileTakeHome
   const expenses = recorded.expenses > 0 ? recorded.expenses : profileExpenses
   const surplus = income - expenses
+  const cashflowRecords = Array.isArray(input.cashflows) ? input.cashflows : []
+  const hasProfileValue = (key) => profile[key] !== undefined && profile[key] !== null && profile[key] !== ''
+  const hasIncomeRecord = cashflowRecords.some((record) => record.kind === 'income' && record.frequency !== 'one_time')
+  const hasExpenseRecord = cashflowRecords.some((record) => record.kind !== 'income' && record.frequency !== 'one_time')
+  const incomeSource = recorded.income > 0 ? 'cash-flow records' : profileTakeHome > 0 ? 'profile take-home income' : null
+  const expenseSource = recorded.expenses > 0 ? 'cash-flow records' : profileExpenses > 0 ? 'profile expenses and debt payments' : null
   const cashFlow = {
     income,
     expenses,
@@ -121,8 +127,36 @@ function calculatePlanner(input = {}) {
   const emergencySavings = compatibleAssets.filter((item) => item.kind === 'emergency_fund').reduce((sum, item) => sum + Number(item.current_value || 0), 0)
   const years = Math.max(1, Math.min(100, Number(profile.retirement_age || 60) - Number(profile.age || 30)))
   const projection = projectPlan({ currentSavings: assets, monthlyContribution: Math.max(0, cashFlow.surplus), annualReturnPercent: Number(profile.expected_return_percent ?? 8), annualInflationPercent: Number(profile.inflation_percent ?? 6), years })
+  projection.assumptions.currentSavings = assets
+  const missingInputs = []
+  if (!incomeSource && !hasIncomeRecord && !hasProfileValue('monthly_take_home')) missingInputs.push('Monthly income')
+  if (!expenseSource && !hasExpenseRecord && !hasProfileValue('essential_monthly_expenses') && !hasProfileValue('monthly_debt_payments')) missingInputs.push('Monthly expenses and debt payments')
+  else {
+    if (!hasExpenseRecord && !hasProfileValue('essential_monthly_expenses')) missingInputs.push('Essential monthly expenses')
+    if (!hasExpenseRecord && !hasProfileValue('monthly_debt_payments')) missingInputs.push('Monthly debt payments')
+  }
+  if (compatibleAssets.length === 0) missingInputs.push('Current savings or assets')
+  if (!hasProfileValue('age') || !hasProfileValue('retirement_age')) missingInputs.push('Age or retirement age; missing values use age 30 and retirement age 60')
+  if (!hasProfileValue('expected_return_percent')) missingInputs.push('Expected annual return; the planner defaulted to 8%')
+  if (!hasProfileValue('inflation_percent')) missingInputs.push('Inflation; the planner defaulted to 6%')
   const goals = analyzeGoals(input.goals, projection, cashFlow.surplus)
-  return { currency, cashFlow, totalAssets: assets, assetCoverage: { included: compatibleAssets.length, excluded: excludedAssets.length, excludedAssets }, projection, goals, emergencyFund: { current: emergencySavings, target: Math.max(0, Number(profile.essential_monthly_expenses || 0) * Number(profile.emergency_months || 3)), shortfall: Math.max(0, Number(profile.essential_monthly_expenses || 0) * Number(profile.emergency_months || 3) - emergencySavings) }, alerts: buildRiskAlerts({ cashFlow, emergencySavings, essentialExpenses: Number(profile.essential_monthly_expenses || 0), debtPayments: Number(profile.monthly_debt_payments || 0), goals, assumedReturn: Number(profile.expected_return_percent ?? 8) }), generatedAt: new Date().toISOString(), methodology: { compounding: 'monthly', contributions: 'end of month', inflation: 'nominal values divided by compounded annual inflation', disclaimer: 'Projections are estimates based on user-entered assumptions, not guarantees or financial advice.', limitations: excludedAssets.length ? ['Assets in a different currency were excluded from totals; convert them explicitly before including them.'] : [] } }
+  return {
+    currency,
+    cashFlow,
+    totalAssets: assets,
+    inputCoverage: {
+      incomeSource: incomeSource || (hasIncomeRecord || hasProfileValue('monthly_take_home') ? 'zero-valued input' : null),
+      expenseSource: expenseSource || (hasExpenseRecord || hasProfileValue('essential_monthly_expenses') || hasProfileValue('monthly_debt_payments') ? 'zero-valued input' : null),
+      missingInputs,
+    },
+    assetCoverage: { included: compatibleAssets.length, estimated: compatibleAssets.filter((item) => item.is_estimated).length, excluded: excludedAssets.length, excludedAssets },
+    projection,
+    goals,
+    emergencyFund: { current: emergencySavings, target: Math.max(0, Number(profile.essential_monthly_expenses || 0) * Number(profile.emergency_months || 3)), shortfall: Math.max(0, Number(profile.essential_monthly_expenses || 0) * Number(profile.emergency_months || 3) - emergencySavings) },
+    alerts: buildRiskAlerts({ cashFlow, emergencySavings, essentialExpenses: Number(profile.essential_monthly_expenses || 0), debtPayments: Number(profile.monthly_debt_payments || 0), goals, assumedReturn: Number(profile.expected_return_percent ?? 8) }),
+    generatedAt: new Date().toISOString(),
+    methodology: { compounding: 'monthly', contributions: 'end of month', inflation: 'nominal values divided by compounded annual inflation', disclaimer: 'Projections are estimates based on user-entered assumptions, not guarantees or financial advice.', limitations: excludedAssets.length ? ['Assets in a different currency were excluded from totals; convert them explicitly before including them.'] : [] },
+  }
 }
 
 function compareScenarios(baseInput, scenarios = []) {
@@ -137,11 +171,56 @@ function compareScenarios(baseInput, scenarios = []) {
 
 function buildPlannerExplanation(analysis) {
   const cashFlow = analysis?.cashFlow || {}
-  const surplusText = Number(cashFlow.surplus) >= 0 ? `a monthly surplus of ${cashFlow.surplus.toFixed(2)}` : `a monthly deficit of ${Math.abs(cashFlow.surplus || 0).toFixed(2)}`
-  const alerts = (analysis?.alerts || []).map((item) => item.title).join('; ')
   const assumptions = analysis?.projection?.assumptions || {}
   const projection = analysis?.projection || {}
-  return `Current position: the recorded planning inputs indicate ${surplusText}.\n\nProjection: estimated ending wealth is ${Number(projection.endingNominal || 0).toFixed(2)} nominal, or approximately ${Number(projection.endingReal || 0).toFixed(2)} in today's purchasing power, over ${Number(assumptions.years || 0)} years.\n\nAssumptions: the model uses ${Number(assumptions.annualReturnPercent || 0).toFixed(2)}% annual investment return, ${Number(assumptions.annualInflationPercent || 0).toFixed(2)}% inflation, and ${Number(assumptions.monthlyContribution || 0).toFixed(2)} contributed at the end of each month. The implied real annual return is approximately ${Number(assumptions.realAnnualReturnPercent || 0).toFixed(2)}%; this is an assumption, not a forecast.\n\nContribution versus growth: approximately ${Number(projection.totalContributions || 0).toFixed(2)} comes from current savings and planned contributions, while ${Number(projection.investmentGrowth || 0).toFixed(2)} is modeled growth. ${alerts ? `Areas to review: ${alerts}.` : 'No configured planning alert was triggered.'} These figures are estimates, not guarantees or personalized investment instructions.`
+  const currency = String(analysis?.currency || 'currency units').toUpperCase()
+  const amount = (value) => value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) ? 'unavailable' : `${currency} ${Number(value).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  const surplus = Number(cashFlow.surplus)
+  const incomeSource = analysis?.inputCoverage?.incomeSource
+  const expenseSource = analysis?.inputCoverage?.expenseSource
+  const missingInputs = analysis?.inputCoverage?.missingInputs || []
+  const missingCashFlowInputs = missingInputs.filter((item) => /monthly income|monthly expenses/i.test(item))
+  const surplusText = Number.isFinite(surplus)
+    ? missingCashFlowInputs.length && surplus === 0
+      ? 'no verified monthly surplus or deficit because income or expense inputs are missing'
+      : surplus >= 0 ? `a monthly surplus of ${amount(surplus)}` : `a monthly deficit of ${amount(Math.abs(surplus))}`
+    : 'monthly cash flow that is unavailable'
+  const startingSavings = assumptions.currentSavings ?? analysis?.totalAssets
+  const contribution = Number(assumptions.monthlyContribution)
+  const startingSavingsText = analysis?.assetCoverage?.included === 0
+    ? 'unavailable; no compatible asset values were supplied (the calculation uses a zero starting-balance assumption)'
+    : amount(startingSavings)
+  const contributionText = missingCashFlowInputs.length && contribution === 0
+    ? 'unavailable as a verified contribution while income or expense inputs are missing'
+    : amount(contribution)
+  const goalNotes = (analysis?.goals || []).map((goal) => {
+    const name = goal.name || 'Unnamed goal'
+    if (goal.status === 'beyond_horizon') return `${name}: target date is beyond this ${Number(assumptions.years || 0)}-year projection, so no goal amount is estimated.`
+    if (goal.status === 'shortfall') return `${name}: the model estimates ${amount(goal.projectedAmount)} toward a target of ${amount(goal.targetAmount)}, leaving a shortfall of ${amount(goal.shortfall)}.`
+    if (goal.status === 'on_track') return `${name}: the model estimates ${amount(goal.projectedAmount)} toward a target of ${amount(goal.targetAmount)}.`
+    return `${name}: a comparison is unavailable from the supplied inputs.`
+  })
+  const excludedAssets = analysis?.assetCoverage?.excludedAssets || []
+  const emergencyFund = analysis?.emergencyFund
+  const alerts = (analysis?.alerts || []).map((item) => item.title).filter(Boolean)
+  const estimatedAssets = Number(analysis?.assetCoverage?.estimated || 0)
+
+  const lines = [
+    `Your current snapshot\nThe supplied planning inputs indicate ${surplusText}. Monthly income is ${incomeSource ? amount(cashFlow.income) : 'unavailable'}${incomeSource ? `, using ${incomeSource}` : ''}; monthly expenses are ${expenseSource ? amount(cashFlow.expenses) : 'unavailable'}${expenseSource ? `, using ${expenseSource}` : ''}.${estimatedAssets ? ` ${estimatedAssets} recorded asset${estimatedAssets === 1 ? ' is' : 's are'} marked as estimated.` : ''}`,
+    `Future estimate\nOver ${Number(assumptions.years || 0)} years, the model estimates ${amount(projection.endingNominal)} in nominal terms, or ${amount(projection.endingReal)} in today's purchasing power. It starts with ${startingSavingsText}, adds ${contributionText} at each month-end, and models ${amount(projection.totalContributions)} as starting savings plus contributions. The remaining ${amount(projection.investmentGrowth)} is modeled investment growth.`,
+    `Assumptions and uncertainty\nThe calculation uses an annual return assumption of ${Number(assumptions.annualReturnPercent ?? 0).toFixed(2)}%, compounded monthly, and annual inflation of ${Number(assumptions.annualInflationPercent ?? 0).toFixed(2)}%. The implied real annual return is about ${Number(assumptions.realAnnualReturnPercent ?? 0).toFixed(2)}%. Monthly contributions equal positive household surplus only; a deficit is not converted into a contribution. Contributions are modeled at month-end. This is a deterministic estimate, not a forecast: it does not model market volatility, taxes, fees, or changes in income, expenses, or returns.`,
+  ]
+
+  if (goalNotes.length) lines.push(`Goal comparisons\n${goalNotes.join('\n')}\nEach goal estimate uses its saved balance and goal-specific monthly contribution; it does not allocate the household surplus to that goal.`)
+  else lines.push('Goal comparisons\nNo goals were supplied, so there are no goal targets to compare.')
+
+  if (emergencyFund && Number(emergencyFund.shortfall) > 0) lines.push(`Emergency reserve\nThe configured emergency-fund target is short by ${amount(emergencyFund.shortfall)}.`)
+  if (missingInputs.length) lines.push(`Inputs to complete\n${missingInputs.join('; ')}. These gaps can make the estimate less representative of your situation.`)
+  if (excludedAssets.length) lines.push(`Currency coverage\n${excludedAssets.length} asset${excludedAssets.length === 1 ? ' was' : 's were'} excluded because its currency differs from ${currency}; excluded values are not combined into the projection.`)
+  if (alerts.length) lines.push(`Items to review\n${alerts.join('; ')}.`)
+
+  lines.push('Use this as an illustration of the entered assumptions, not a promise of future results or personalized financial advice.')
+  return lines.join('\n\n')
 }
 
 function simulateLifeEvent(input = {}, event = {}) {

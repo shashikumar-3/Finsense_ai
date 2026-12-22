@@ -35,6 +35,8 @@ FinSense AI uses a layered architecture:
 
 The important design boundary is that deterministic services produce the financial facts and scores first. AI is used for conversational explanation, summaries and contextual interpretation of those facts. An AI response must not invent a headline, metric, price, sector, article body or macroeconomic observation.
 
+Stock analysis, portfolio insights, economic-ripple explanations and financial-plan explanations follow the same response standard: lead with the conclusion, explain the financial meaning of supplied facts and calculations, separate observed data from assumptions or hypothetical scenarios, and state material gaps and uncertainty. Gemini and deterministic fallbacks use the same evidence constraints. AI provider names, model identifiers and internal diagnostics are not user-facing; relevant financial sources, dates and units remain part of the evidence.
+
 ## Main modules
 
 ### Authentication and profile preferences
@@ -50,6 +52,8 @@ The Stocks area lets users search supported stocks and inspect company identity,
 The Stock Detail analyst is a stock-specialized, multi-turn assistant. It keeps the selected symbol and bounded conversation context, identifies the user's question, retrieves relevant evidence and answers in a structured format. Follow-up questions such as “explain the first article,” “what about its debt?” or “can it move 3%?” are resolved against the current conversation and selected stock.
 
 News answers use actual normalized articles when available, including headline, publisher, publication time, provider and URL. NewsAPI is used when available and Google News RSS is the configured fallback. HTTP 429 responses trigger cooldown-aware behavior instead of repeated quota-consuming retries. If only a headline is available, the assistant says that the article body could not be verified.
+
+Company opportunity questions use a separate research route rather than the stock-price scenario engine. Company disclosures and industry reports must be curated into the existing RAG index with a source URL, publication date and reporting period; industry reports are accepted only from the configured official research domains. The analyst distinguishes disclosed operations and expansion plans from commissioned capacity and confirmed contracts, and reports an unavailable company-specific revenue contribution instead of estimating one.
 
 ### News and sentiment
 

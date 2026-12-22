@@ -1,6 +1,7 @@
 const crypto = require('crypto')
 
 function finiteNumber(value) {
+  if (value === null || value === undefined || value === '') return null
   const number = Number(value)
   return Number.isFinite(number) ? number : null
 }
@@ -98,26 +99,109 @@ function formatFact(value) {
   return Number.isFinite(number) ? new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(number) : safeText(String(value), 120)
 }
 
+function formatPercentage(value) {
+  const number = finiteNumber(value)
+  return number === null ? 'unavailable' : `${formatFact(number * 100)}%`
+}
+
 function buildPortfolioInsightQuery() {
-  return 'Explain this portfolio using only the verified ledger facts and computed analysis supplied below. Clearly distinguish facts, computed findings, unavailable data, and interpretation. Discuss concentration, diversification, and historical risk only when the supplied values are available. Do not invent prices, news, fundamentals, forecasts, citations, or buy/sell instructions. Use plain text in three short paragraphs.'
+  return 'Explain this portfolio using only the verified ledger facts and computed analysis supplied below. Return exactly three short plain-text paragraphs headed Conclusion:, Interpretation:, and Caveats:. Start with a direct conclusion about what the supplied data does and does not support. Discuss concentration, sector mix, and historical risk only when the corresponding supplied calculations are available and complete; otherwise say they cannot be assessed. Treat P&L only as ledger accounting, never as a return rate or evidence of investment performance. Historical risk metrics are a current-holdings proxy, not reconstructed account performance. Clearly distinguish verified facts from interpretation. Do not invent prices, news, fundamentals, forecasts, citations, provider/model identifiers or status, or buy/sell instructions.'
 }
 
 function buildDeterministicPortfolioInsight(facts = {}) {
   const computed = facts.computed || {}
-  const allocations = Array.isArray(computed.stockAllocations) ? computed.stockAllocations.filter((item) => item.percentage !== null) : []
-  const sectors = Array.isArray(computed.sectorAllocations) ? computed.sectorAllocations.filter((item) => item.percentage !== null) : []
+  const ledger = Array.isArray(facts.ledger) ? facts.ledger : []
+  const ledgerActiveHoldings = ledger.filter((item) => finiteNumber(item?.quantity) > 0).length
+  const suppliedHoldings = finiteNumber(computed.activeHoldings)
+  const activeHoldings = suppliedHoldings !== null && Number.isInteger(suppliedHoldings) && suppliedHoldings >= 0
+    ? suppliedHoldings
+    : ledger.length ? ledgerActiveHoldings : null
+  const valueAvailable = computed.valuationAvailable === true
+    && finiteNumber(computed.marketValue) !== null
+    && finiteNumber(computed.marketValue) > 0
+  const allocations = valueAvailable && Array.isArray(computed.stockAllocations)
+    ? computed.stockAllocations.filter((item) => {
+      const percentage = finiteNumber(item?.percentage)
+      return percentage !== null && percentage >= 0 && percentage <= 100
+    })
+    : []
+  const sectors = valueAvailable && Array.isArray(computed.sectorAllocations)
+    ? computed.sectorAllocations.filter((item) => {
+      const percentage = finiteNumber(item?.percentage)
+      return percentage !== null && percentage >= 0 && percentage <= 100
+        && safeText(item?.name, 80)
+        && !/^unknown|unclassified|n\/a$/i.test(safeText(item?.name, 80))
+    })
+    : []
   const largest = [...allocations].sort((a, b) => Number(b.percentage) - Number(a.percentage))[0]
   const coverage = computed.sectorCoverage
   const risk = facts.risk?.portfolio
-  const lines = [
-    `Portfolio: ${facts.portfolio?.name || 'Selected portfolio'} (${facts.portfolio?.baseCurrency || 'base currency unavailable'}).`,
-    `Verified holdings: ${formatFact(computed.activeHoldings)}; market value: ${formatFact(computed.marketValue)}; overall P&L: ${formatFact(computed.overallPnl)}.`,
-    largest ? `Concentration: ${largest.symbol} is the largest valued holding at ${formatFact(largest.percentage)}%.` : 'Concentration: unavailable because compatible holding values were not supplied.',
-    sectors.length ? `Sector coverage: ${sectors.map((item) => `${item.name} ${formatFact(item.percentage)}%`).join(', ')}.` : `Sector coverage: unavailable${coverage ? ` (${formatFact(coverage.known)}/${formatFact(coverage.total)} classified)` : ''}.`,
-    risk?.status === 'valid' ? `Historical risk: annualized volatility ${formatFact(risk.volatility)}, maximum drawdown ${formatFact(risk.maximumDrawdown)}, based on ${formatFact(risk.observations)} observations.` : 'Historical risk: unavailable or insufficient observations.',
-    'This is a deterministic explanation of verified portfolio data. It is not a forecast or a buy/sell instruction.',
-  ]
-  return lines.join('\n\n')
+  const portfolioName = safeText(facts.portfolio?.name, 120) || 'Selected portfolio'
+  const activeLabel = activeHoldings === null
+    ? 'the active holding count is unavailable'
+    : `${formatFact(activeHoldings)} active holding${activeHoldings === 1 ? '' : 's'}`
+
+  let conclusion
+  if (activeHoldings === 0) {
+    conclusion = `No active holdings appear in the supplied ledger for ${portfolioName}, so portfolio exposures cannot be assessed.`
+  } else if (!valueAvailable) {
+    conclusion = `The ledger shows ${activeLabel} in ${portfolioName}, but a complete comparable current valuation is unavailable; concentration and diversification cannot be assessed.`
+  } else if (largest) {
+    conclusion = `The current valuation covers ${activeLabel} in ${portfolioName}; ${safeText(largest.symbol, 32)} is the largest valued holding at ${formatFact(largest.percentage)}%.`
+  } else {
+    conclusion = `A complete current valuation is available for ${activeLabel} in ${portfolioName}, but no usable holding allocations were supplied to assess concentration.`
+  }
+
+  const interpretations = []
+  const baseCurrency = safeText(facts.portfolio?.baseCurrency, 12)
+  if (valueAvailable) {
+    interpretations.push(`Current market value is ${formatFact(computed.marketValue)}${baseCurrency ? ` ${baseCurrency}` : ''}.`)
+    if (finiteNumber(computed.overallPnl) !== null) {
+      interpretations.push(`Supplied overall ledger P&L is ${formatFact(computed.overallPnl)}${baseCurrency ? ` ${baseCurrency}` : ''}; this is an accounting amount, not a percentage return.`)
+    }
+    if (sectors.length) {
+      const sectorMix = sectors.map((item) => `${safeText(item.name, 80)} ${formatFact(item.percentage)}%`).join(', ')
+      if (coverage?.complete === true) {
+        interpretations.push(`The classified sector mix is ${sectorMix}.`)
+      } else {
+        interpretations.push(`Classified sector exposure is partial (${formatFact(coverage?.known)}/${formatFact(coverage?.total)} holdings classified): ${sectorMix}.`)
+      }
+    } else if (coverage) {
+      interpretations.push(`Sector diversification is not assessable from the supplied classifications (${formatFact(coverage.known)}/${formatFact(coverage.total)} holdings classified).`)
+    }
+  }
+
+  const hasRiskMetrics = risk?.status === 'valid'
+    && ((finiteNumber(risk.volatility) !== null && finiteNumber(risk.volatility) >= 0)
+      || (finiteNumber(risk.maximumDrawdown) !== null && finiteNumber(risk.maximumDrawdown) >= -1 && finiteNumber(risk.maximumDrawdown) <= 0))
+  if (hasRiskMetrics) {
+    const metrics = []
+    if (finiteNumber(risk.volatility) !== null && finiteNumber(risk.volatility) >= 0) metrics.push(`annualized volatility ${formatPercentage(risk.volatility)}`)
+    if (finiteNumber(risk.maximumDrawdown) !== null && finiteNumber(risk.maximumDrawdown) >= -1 && finiteNumber(risk.maximumDrawdown) <= 0) {
+      metrics.push(`maximum drawdown ${formatPercentage(risk.maximumDrawdown)}`)
+    }
+    interpretations.push(`Historical risk proxy: ${metrics.join(' and ')} across ${formatFact(risk.observations)} observations.`)
+  }
+  if (!interpretations.length) {
+    interpretations.push(activeHoldings === 0
+      ? 'There are no current positions from which to calculate allocation or portfolio-level risk.'
+      : 'The supplied ledger records holdings, but current prices and compatible values are not available for a supported exposure or P&L interpretation.')
+  }
+
+  const caveats = []
+  if (activeHoldings !== 0 && !valueAvailable) {
+    caveats.push('Missing, stale, or non-comparable prices prevent a complete current valuation; no allocation or diversification claim is made.')
+  } else if (valueAvailable && coverage?.complete !== true) {
+    caveats.push('Sector classifications do not cover every valued holding, so sector mix is partial.')
+  }
+  if (!hasRiskMetrics) caveats.push('Historical risk could not be assessed from sufficient supported observations.')
+  caveats.push('Any historical risk figures are a current-holdings proxy, not reconstructed account performance. This explanation is not a forecast or personalized buy/sell advice.')
+
+  return [
+    `Conclusion: ${conclusion}`,
+    `Interpretation: ${interpretations.join(' ')}`,
+    `Caveats: ${caveats.join(' ')}`,
+  ].join('\n\n')
 }
 
 function buildPortfolioInsightCacheKey(userId, portfolioId, facts) {

@@ -594,12 +594,6 @@ function StockDetailPage() {
                 </span>
               ) : 'Ask AI analyst'}
             </button>
-            {agentResponse?.cached ? (
-              <span className="rounded-full border border-cyan/20 bg-cyan/10 px-3 py-1 text-xs font-medium text-cyan">Cached response</span>
-            ) : null}
-            {agentResponse?.model ? (
-              <span className="rounded-full border border-white/10 bg-white/[0.03] px-3 py-1 text-xs text-slate-300">{agentResponse.model}</span>
-            ) : null}
           </div>
 
           {agentError ? <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200">{agentError}</div> : null}

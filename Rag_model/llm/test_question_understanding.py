@@ -2,6 +2,7 @@ import json
 import unittest
 
 from Rag_model.llm.question_understanding import (
+    _parse_llm_plan,
     deterministic_question_plan,
     understand_question,
 )
@@ -141,12 +142,48 @@ class QuestionUnderstandingTests(unittest.TestCase):
                 [],
             ),
             (
+                "Why is TATA STEEL falling today?",
+                "current_analysis",
+                "current",
+                "price_movement_explanation",
+                None,
+                ["market_snapshot", "technical_indicators", "historical_prices", "news"],
+                [],
+            ),
+            (
+                "Why is TCS moving today?",
+                "current_analysis",
+                "current",
+                "price_movement_explanation",
+                None,
+                ["market_snapshot", "technical_indicators", "historical_prices", "news"],
+                [],
+            ),
+            (
+                "What could its price look like after six months?",
+                "future_outlook",
+                "future",
+                "future_outlook",
+                "6 months",
+                ["market_snapshot", "fundamentals", "technical_indicators", "news"],
+                [],
+            ),
+            (
+                "What is its hype rate?",
+                "news",
+                "current",
+                "hype_sentiment",
+                None,
+                ["news"],
+                [],
+            ),
+            (
                 "Why did its price fall recently?",
                 "historical_performance",
                 "historical",
                 "price_movement_explanation",
                 None,
-                ["historical_prices"],
+                ["historical_prices", "news"],
                 [],
             ),
             (
@@ -171,6 +208,22 @@ class QuestionUnderstandingTests(unittest.TestCase):
                 self.assertEqual(list(plan.calculations), calculations)
                 self.assertEqual(plan.active_stock, "TCS.NS")
                 self.assertEqual(plan.ambiguity_status, "clear")
+
+    def test_follow_up_future_question_keeps_stock_context_and_changes_intent(self):
+        query = (
+            "Previous conversation for TATASTEEL.NS:\n"
+            "user: Analyse Tata Steel\n"
+            "assistant: I reviewed the available evidence.\n\n"
+            "Latest user question: What about its price after one year?"
+        )
+
+        plan = deterministic_question_plan(query, "TATASTEEL")
+
+        self.assertTrue(plan.is_follow_up)
+        self.assertEqual(plan.active_stock, "TATASTEEL.NS")
+        self.assertEqual(plan.intent, "future_outlook")
+        self.assertEqual(plan.timeframe, "1 year")
+        self.assertIn("fundamentals", plan.required_evidence)
 
     def test_follow_up_inherits_historical_intent_and_updates_only_timeframe(self):
         query = (
@@ -238,6 +291,133 @@ class QuestionUnderstandingTests(unittest.TestCase):
                 self.assertEqual(plan.intent, intent)
                 self.assertEqual(plan.requested_metric, metric)
                 self.assertIn("company_documents", plan.required_evidence)
+
+    def test_anant_raj_data_center_question_routes_to_company_and_industry_research(self):
+        query = "How could Anant Raj benefit from data-center growth next year?"
+
+        plan = deterministic_question_plan(query, "ANANTRAJ")
+
+        self.assertEqual(plan.intent, "company_catalyst")
+        self.assertEqual(plan.requested_metric, "industry_opportunity")
+        self.assertEqual(plan.temporal_direction, "future")
+        self.assertEqual(plan.active_stock, "ANANTRAJ.NS")
+        self.assertIn("company_documents", plan.required_evidence)
+        self.assertIn("industry_data", plan.required_evidence)
+        self.assertNotIn("market_snapshot", plan.required_evidence)
+        self.assertNotEqual(plan.intent, "future_outlook")
+
+    def test_industry_growth_is_distinct_from_company_exposure_and_stock_outlook(self):
+        industry = deterministic_question_plan(
+            "What is the data-center industry growth outlook?",
+            "ANANTRAJ",
+        )
+        exposure = deterministic_question_plan(
+            "What is Anant Raj's business exposure to data centers?",
+            "ANANTRAJ",
+        )
+        stock = deterministic_question_plan(
+            "What is Anant Raj stock outlook next year?",
+            "ANANTRAJ",
+        )
+        industry_stock = deterministic_question_plan(
+            "What is the AI stock price outlook next year?",
+            "ANANTRAJ",
+        )
+
+        self.assertEqual(industry.intent, "industry_growth")
+        self.assertEqual(industry.required_evidence, ("industry_data",))
+        self.assertEqual(exposure.intent, "company_catalyst")
+        self.assertIn("company_documents", exposure.required_evidence)
+        self.assertEqual(stock.intent, "future_outlook")
+        self.assertEqual(industry_stock.intent, "future_outlook")
+
+    def test_segment_and_financial_impact_questions_select_appropriate_evidence(self):
+        segments = deterministic_question_plan(
+            "What are TCS's business segments and revenue composition?",
+            "TCS",
+        )
+        impact = deterministic_question_plan(
+            "How could data-center growth affect Anant Raj revenue?",
+            "ANANTRAJ",
+        )
+
+        self.assertEqual(segments.intent, "company_business")
+        self.assertEqual(segments.requested_metric, "segment_analysis")
+        self.assertIn("company_documents", segments.required_evidence)
+        self.assertEqual(impact.intent, "financial_impact")
+        self.assertIn("company_documents", impact.required_evidence)
+        self.assertIn("industry_data", impact.required_evidence)
+        self.assertIn("quarterly_statements", impact.required_evidence)
+
+    def test_expansion_capacity_and_customer_contract_questions_use_company_documents(self):
+        cases = (
+            ("What expansion plans has TCS announced?", "expansion_plans"),
+            ("What operational capacity does TCS have?", "operational_capacity"),
+            ("What customer contracts has TCS confirmed?", "commercial_pipeline"),
+        )
+        for query, metric in cases:
+            with self.subTest(query=query):
+                plan = deterministic_question_plan(query, "TCS")
+                self.assertEqual(plan.intent, "company_business")
+                self.assertEqual(plan.requested_metric, metric)
+                self.assertIn("company_documents", plan.required_evidence)
+
+    def test_catalyst_follow_up_keeps_company_context_and_changes_financial_question(self):
+        query = (
+            "Previous conversation for ANANTRAJ.NS:\n"
+            "user: How could Anant Raj benefit from data-center growth next year?\n"
+            "assistant: The potential depends on verified exposure and execution.\n\n"
+            "Latest user question: How much revenue could this contribute?"
+        )
+
+        plan = deterministic_question_plan(query, "ANANTRAJ")
+
+        self.assertTrue(plan.is_follow_up)
+        self.assertEqual(plan.intent, "financial_impact")
+        self.assertEqual(plan.requested_metric, "opportunity_financial_impact")
+        self.assertIn("company_documents", plan.required_evidence)
+        self.assertIn("industry_data", plan.required_evidence)
+        self.assertIn("quarterly_statements", plan.required_evidence)
+
+    def test_new_catalyst_question_does_not_inherit_previous_price_forecast(self):
+        query = (
+            "Previous conversation for ANANTRAJ.NS:\n"
+            "user: What is the stock outlook next year?\n"
+            "assistant: Bullish, with an illustrative scenario range.\n\n"
+            "Latest user question: How could Anant Raj benefit from data-center growth next year?"
+        )
+
+        first = deterministic_question_plan(query, "ANANTRAJ")
+        repeated = deterministic_question_plan(query, "ANANTRAJ")
+
+        self.assertEqual(first, repeated)
+        self.assertFalse(first.is_follow_up)
+        self.assertEqual(first.intent, "company_catalyst")
+        self.assertIn("company_documents", first.required_evidence)
+        self.assertNotEqual(first.intent, "future_outlook")
+
+    def test_llm_cannot_omit_catalyst_or_industry_evidence(self):
+        deterministic = deterministic_question_plan(
+            "How could Anant Raj benefit from data-center growth next year?",
+            "ANANTRAJ",
+        )
+        for intent, required_evidence in (
+            ("industry_growth", ["company_documents"]),
+            ("company_catalyst", ["company_documents"]),
+            ("financial_impact", ["company_documents", "industry_data"]),
+        ):
+            with self.subTest(intent=intent):
+                parsed = _parse_llm_plan(
+                    llm_plan(
+                        intent=intent,
+                        requested_metric="industry_growth",
+                        temporal_direction="future",
+                        required_evidence=required_evidence,
+                    ),
+                    "ANANTRAJ.NS",
+                    deterministic,
+                )
+                self.assertIsNone(parsed)
 
     def test_llm_cannot_omit_company_documents_for_company_or_risk_intent(self):
         for intent, metric in (

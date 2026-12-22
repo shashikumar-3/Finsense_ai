@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import FinancialPlannerPage from './FinancialPlannerPage'
-import { createPlanningRecord, fetchFinancialPlanner, saveFinancialProfile } from '../api/financialPlannerApi'
+import { createPlanningRecord, explainFinancialPlan, fetchFinancialPlanner, saveFinancialProfile } from '../api/financialPlannerApi'
 
 vi.mock('../api/financialPlannerApi', () => ({ fetchFinancialPlanner: vi.fn(), saveFinancialProfile: vi.fn(), createPlanningRecord: vi.fn(), comparePlannerScenarios: vi.fn(), explainFinancialPlan: vi.fn() }))
 
@@ -43,5 +43,28 @@ describe('FinancialPlannerPage', () => {
     render(<FinancialPlannerPage />)
     expect(await screen.findByRole('alert')).toHaveTextContent(/storage is not available/i)
     expect(screen.getByRole('button', { name: 'Retry planner' })).toBeInTheDocument()
+  })
+
+  it('renders a deterministic explanation without exposing provider metadata', async () => {
+    explainFinancialPlan.mockResolvedValueOnce({ success: true, provider: 'deterministic_fallback', answer: 'Assumptions and uncertainty\n6% annual return, compounded monthly.\n\nThis is an estimate, not a promise.' })
+    render(<FinancialPlannerPage />)
+    await screen.findByText('Financial profile')
+    fireEvent.click(screen.getByRole('button', { name: 'Explain my plan' }))
+
+    const explanation = await screen.findByRole('article', { name: 'Plan explanation' })
+    expect(explanation).toHaveTextContent('Assumptions and uncertainty')
+    expect(explanation).toHaveTextContent('6% annual return, compounded monthly.')
+    expect(explanation).not.toHaveTextContent('deterministic_fallback')
+  })
+
+  it('uses a neutral explanation message when the endpoint fails', async () => {
+    explainFinancialPlan.mockRejectedValueOnce(new Error('Gemini provider timeout, status 503'))
+    render(<FinancialPlannerPage />)
+    await screen.findByText('Financial profile')
+    fireEvent.click(screen.getByRole('button', { name: 'Explain my plan' }))
+
+    const issue = await screen.findByRole('status')
+    expect(issue).toHaveTextContent(/explanation is unavailable right now/i)
+    expect(issue).not.toHaveTextContent(/Gemini|503|provider timeout/i)
   })
 })

@@ -31,7 +31,9 @@ test('sanitizes generated text and keeps cache keys isolated by user and portfol
   assert.equal(sanitizeAiText('hello <b>world</b>'), 'hello bworld/b')
   assert.notEqual(buildPortfolioInsightCacheKey('user-a', 'portfolio-a', { value: 1 }), buildPortfolioInsightCacheKey('user-b', 'portfolio-a', { value: 1 }))
   assert.notEqual(buildPortfolioInsightCacheKey('user-a', 'portfolio-a', { value: 1 }), buildPortfolioInsightCacheKey('user-a', 'portfolio-b', { value: 1 }))
+  assert.match(buildPortfolioInsightQuery(), /Conclusion:.*Interpretation:.*Caveats:/)
   assert.match(buildPortfolioInsightQuery(), /Do not invent prices/)
+  assert.match(buildPortfolioInsightQuery(), /provider\/model identifiers or status/)
 })
 
 test('builds a grounded deterministic portfolio explanation when AI is unavailable', () => {
@@ -41,15 +43,55 @@ test('builds a grounded deterministic portfolio explanation when AI is unavailab
       activeHoldings: 2,
       marketValue: 1000,
       overallPnl: 25,
+      valuationAvailable: true,
       stockAllocations: [{ symbol: 'TCS', percentage: 70 }],
       sectorAllocations: [{ name: 'Technology', percentage: 70 }],
       sectorCoverage: { known: 1, total: 2 },
     },
     risk: { portfolio: { status: 'valid', volatility: 0.2, maximumDrawdown: -0.1, observations: 30 } },
   })
+  assert.match(answer, /Conclusion:/)
+  assert.match(answer, /Interpretation:/)
+  assert.match(answer, /Caveats:/)
   assert.match(answer, /TCS is the largest valued holding at 70%/)
   assert.match(answer, /Technology 70%/)
-  assert.match(answer, /deterministic explanation/)
+  assert.match(answer, /ledger P&L is 25 INR; this is an accounting amount, not a percentage return/)
+  assert.match(answer, /annualized volatility 20% and maximum drawdown -10%/)
+  assert.doesNotMatch(answer, /Provider:|Gemini|deterministic explanation/)
+})
+
+test('does not infer exposures or performance when current prices are missing', () => {
+  const facts = validatePortfolioInsightPayload({
+    summary: { activeHoldings: 2, marketValue: null, overallPnl: null },
+    analysis: {
+      available: false,
+      stockAllocations: [{ symbol: 'TCS', percentage: 70 }],
+      sectorAllocations: [{ name: 'Technology', percentage: 70 }],
+    },
+    risk: { status: 'insufficient', portfolio: { status: 'insufficient', cumulativeReturn: 0.4 } },
+  }, [
+    { symbol: 'TCS', quantity: 2, currency: 'INR', average_purchase_price: 100 },
+    { symbol: 'INFY', quantity: 1, currency: 'INR', average_purchase_price: 200 },
+  ], { name: 'Long term', base_currency: 'INR' })
+
+  const answer = buildDeterministicPortfolioInsight(facts)
+  assert.equal(facts.computed.marketValue, null)
+  assert.match(answer, /ledger shows 2 active holdings/)
+  assert.match(answer, /complete comparable current valuation is unavailable/)
+  assert.doesNotMatch(answer, /market value is 0/)
+  assert.doesNotMatch(answer, /TCS.*70%|Technology 70%|overall ledger P&L is/)
+  assert.doesNotMatch(answer, /portfolio returned|cumulative return|outperformed/i)
+})
+
+test('states when the supplied ledger has no active holdings', () => {
+  const answer = buildDeterministicPortfolioInsight({
+    ledger: [],
+    computed: { activeHoldings: 0, marketValue: null, valuationAvailable: false },
+    risk: { portfolio: { status: 'insufficient' } },
+  })
+  assert.match(answer, /No active holdings appear in the supplied ledger/)
+  assert.match(answer, /exposures cannot be assessed/)
+  assert.doesNotMatch(answer, /largest valued holding|market value is/)
 })
 
 test('portfolio insights route explicitly scopes the portfolio lookup to the authenticated user', () => {

@@ -1,13 +1,19 @@
+import io
 import json
 import unittest
+from contextlib import redirect_stderr
 from unittest.mock import patch
 
+import requests
+
 from Rag_model.llm.finrobot_agent import (
+    _call_gemini,
     _build_prompt,
     _validate_answer_consistency,
     build_agent_context,
     generate_finrobot_response,
 )
+from Rag_model.llm.question_understanding import deterministic_question_plan
 
 
 def stock_document(news):
@@ -56,6 +62,78 @@ def research_document(comparison=False):
 
 
 class FinrobotContextTests(unittest.TestCase):
+    def test_gemini_transport_error_never_logs_or_returns_request_credentials(self):
+        secret = "test-gemini-secret"
+        transport_error = requests.ConnectionError(
+            f"HTTPSConnectionPool(url='https://provider.test/generate?key={secret}')"
+        )
+        stderr = io.StringIO()
+
+        with patch("Rag_model.llm.finrobot_agent.requests.post", side_effect=transport_error) as post:
+            with patch.dict("os.environ", {"GEMINI_API_KEY": secret, "LLM_RETRY_COUNT": "1"}):
+                with redirect_stderr(stderr):
+                    with self.assertRaises(RuntimeError) as raised:
+                        _call_gemini("test prompt")
+
+        self.assertEqual(post.call_args.kwargs["headers"], {"x-goog-api-key": secret})
+        self.assertNotIn("params", post.call_args.kwargs)
+        self.assertNotIn(secret, stderr.getvalue())
+        self.assertNotIn(secret, str(raised.exception))
+        self.assertIn("ConnectionError", stderr.getvalue())
+
+    def test_retired_model_uses_documented_replacement_and_modern_payload(self):
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps({"candidates": [{"content": {"parts": [
+            {"thought": True, "text": "internal thought"}, {"text": "Final answer"}
+        ]}}]}).encode()
+        with patch.dict("os.environ", {"LLM_MODEL": "gemini-2.0-flash", "GEMINI_API_KEY": "test-key", "LLM_MAX_TOKENS": "1200"}):
+            with patch("Rag_model.llm.finrobot_agent.requests.post", return_value=response) as post:
+                self.assertEqual(_call_gemini("question"), "Final answer")
+        self.assertTrue(post.call_args.args[0].endswith("/gemini-3.6-flash:generateContent"))
+        self.assertEqual(post.call_args.kwargs["json"]["generationConfig"],
+                         {"maxOutputTokens": 1200, "thinkingConfig": {"thinkingLevel": "low"}})
+
+    def test_transient_503_retries_within_total_timeout_budget(self):
+        unavailable = requests.Response()
+        unavailable.status_code = 503
+        unavailable.headers["Retry-After"] = "2"
+        success = requests.Response()
+        success.status_code = 200
+        success._content = b'{"candidates":[{"content":{"parts":[{"text":"Recovered"}]}}]}'
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "test-key", "LLM_RETRY_COUNT": "2", "LLM_TIMEOUT_SECONDS": "40"}):
+            with patch("Rag_model.llm.finrobot_agent.requests.post", side_effect=[unavailable, success]) as post:
+                with patch("Rag_model.llm.finrobot_agent.time.sleep") as sleep:
+                    self.assertEqual(_call_gemini("question"), "Recovered")
+                sleep.assert_called_once_with(2)
+                self.assertEqual(post.call_count, 2)
+                self.assertLessEqual(post.call_args_list[0].kwargs["timeout"], 20)
+
+    def test_permanent_provider_errors_do_not_retry(self):
+        for status in (400, 401, 403, 404, 429):
+            with self.subTest(status=status):
+                response = requests.Response()
+                response.status_code = status
+                with patch.dict("os.environ", {"GEMINI_API_KEY": "test-key", "LLM_RETRY_COUNT": "3"}):
+                    with patch("Rag_model.llm.finrobot_agent.requests.post", return_value=response) as post:
+                        with self.assertRaisesRegex(RuntimeError, f"HTTP {status}"):
+                            _call_gemini("question")
+                        post.assert_called_once()
+
+    def test_provider_failure_context_is_redacted_from_rag_response(self):
+        secret = "test-provider-secret"
+        with patch(
+            "Rag_model.llm.finrobot_agent._call_gemini",
+            side_effect=RuntimeError(f"request URL contained key={secret}"),
+        ):
+            with patch.dict("os.environ", {"LLM_PROVIDER": "gemini", "GEMINI_API_KEY": secret}):
+                result = generate_finrobot_response(research_document(), "Explain this analysis")
+
+        serialized = json.dumps(result)
+        self.assertEqual(result["provider"], "fallback")
+        self.assertNotIn(secret, serialized)
+        self.assertIn("RuntimeError", result["reasoning_context"]["llm_error"])
+
     def test_out_of_scope_question_gets_domain_response_without_calling_gemini(self):
         with patch("Rag_model.llm.finrobot_agent._call_gemini") as call_gemini:
             with patch.dict("os.environ", {"LLM_PROVIDER": "gemini", "GEMINI_API_KEY": "test-key"}):
@@ -156,6 +234,136 @@ class FinrobotContextTests(unittest.TestCase):
         self.assertIn("executive conclusion", prompt)
         self.assertIn("Do not invent catalysts", prompt)
         self.assertIn("For a simple follow-up", prompt)
+
+    def test_portfolio_prompt_and_fallback_explain_only_supplied_facts(self):
+        document = {
+            "type": "portfolio",
+            "symbol": "PORTFOLIO",
+            "facts": {
+                "portfolio": {"name": "Long term", "baseCurrency": "INR"},
+                "computed": {
+                    "activeHoldings": 2,
+                    "marketValue": 1000,
+                    "overallPnl": 25,
+                    "stockAllocations": [{"symbol": "TCS", "percentage": 70}],
+                    "sectorAllocations": [{"name": "Technology", "percentage": 70}],
+                    "sectorCoverage": {"known": 1, "total": 2, "complete": False},
+                },
+                "risk": {
+                    "status": "valid",
+                    "portfolio": {
+                        "volatility": 0.2,
+                        "maximumDrawdown": -0.1,
+                        "observations": 30,
+                        "startDate": "2026-01-01",
+                        "endDate": "2026-02-15",
+                    },
+                },
+            },
+        }
+        context = build_agent_context(document, "Explain this portfolio")
+        prompt = _build_prompt(context)
+        result = generate_finrobot_response(document, "Explain this portfolio", fast=True)
+
+        self.assertEqual(context["response_domain"], "portfolio")
+        self.assertIn("This is a portfolio explanation, not a single-stock outlook.", prompt)
+        self.assertIn("distinguish currency-denominated profit/loss from percentage return", prompt)
+        self.assertIn("TCS represents 70.0%", result["answer"])
+        self.assertIn("recorded overall profit/loss is ₹25", result["answer"].lower())
+        self.assertIn("annualized volatility was 20.0%", result["answer"])
+        self.assertIn("Sector coverage is partial: 1 of 2", result["answer"])
+        self.assertNotIn("provider", result["answer"].lower())
+        self.assertIn("not a forecast", result["answer"].lower())
+
+    def test_provider_diagnostic_in_generated_answer_uses_clean_portfolio_fallback(self):
+        document = {
+            "type": "portfolio",
+            "symbol": "PORTFOLIO",
+            "facts": {
+                "portfolio": {"name": "Long term", "baseCurrency": "INR"},
+                "computed": {
+                    "activeHoldings": 1,
+                    "marketValue": 500,
+                    "stockAllocations": [{"symbol": "TCS", "percentage": 100}],
+                },
+            },
+        }
+        diagnostic = (
+            "The configured AI provider was unavailable, so this explanation uses a "
+            "deterministic answer. The internal model status and retrieval diagnostics "
+            "are not relevant to the user's financial holdings or concentration."
+        )
+
+        with patch("Rag_model.llm.finrobot_agent._call_gemini", return_value=diagnostic):
+            with patch.dict("os.environ", {"LLM_PROVIDER": "gemini", "GEMINI_API_KEY": "test-key"}):
+                result = generate_finrobot_response(
+                    document,
+                    "Explain my portfolio's current concentration and value",
+                )
+
+        self.assertEqual(result["provider"], "fallback")
+        self.assertNotIn("provider", result["answer"].lower())
+        self.assertNotIn("diagnostic", result["answer"].lower())
+        self.assertIn("TCS represents 100.0%", result["answer"])
+
+    def test_structured_portfolio_request_reaches_gemini_despite_stock_planner_ambiguity(self):
+        document = {
+            "type": "portfolio",
+            "symbol": "PORTFOLIO",
+            "facts": {
+                "portfolio": {"name": "Long term", "baseCurrency": "INR"},
+                "computed": {
+                    "activeHoldings": 1,
+                    "marketValue": 500,
+                    "stockAllocations": [{"symbol": "TCS", "percentage": 100}],
+                },
+            },
+        }
+        query = "Explain this portfolio"
+        plan = deterministic_question_plan(query, "PORTFOLIO")
+        self.assertEqual(plan.ambiguity_status, "needs_clarification")
+        answer = (
+            "The supplied portfolio is concentrated in TCS at 100% of the valued holdings. "
+            "This describes current exposure, not expected future performance. Comparable "
+            "historical portfolio returns are not included, so the data does not establish "
+            "how this portfolio may perform going forward."
+        )
+
+        with patch("Rag_model.llm.finrobot_agent._call_gemini", return_value=answer) as call_gemini:
+            with patch.dict("os.environ", {"LLM_PROVIDER": "gemini", "GEMINI_API_KEY": "test-key"}):
+                result = generate_finrobot_response(document, query, question_plan=plan)
+
+        self.assertEqual(result["provider"], "gemini")
+        self.assertEqual(result["answer"], answer)
+        call_gemini.assert_called_once()
+
+    def test_shared_prompt_does_not_force_a_suggested_next_step(self):
+        prompt = _build_prompt(build_agent_context(research_document(), "Explain this analysis"))
+
+        self.assertIn("Include a practical next check only when the user asks for one", prompt)
+        self.assertNotIn("finish with a practical suggested next step", prompt)
+
+    def test_shared_prompt_applies_financial_plan_and_ripple_specific_standards(self):
+        planner_context = build_agent_context(
+            {
+                "type": "portfolio",
+                "facts": {"portfolio": {"name": "Financial Planner"}, "computed": {"explanation_type": "financial_plan"}},
+            },
+            "Explain my plan",
+        )
+        ripple_context = build_agent_context(
+            {
+                "type": "portfolio",
+                "facts": {"portfolio": {"name": "Economic Ripple Scenario"}, "computed": {"explanation_type": "economic_ripple"}},
+            },
+            "Explain this scenario",
+        )
+
+        self.assertIn("This is a household financial-plan explanation.", _build_prompt(planner_context))
+        ripple_prompt = _build_prompt(ripple_context)
+        self.assertIn("This is an economic ripple scenario.", ripple_prompt)
+        self.assertIn("a percent change is not a percentage-point change", ripple_prompt)
+        self.assertIn("not an observed stock return", ripple_prompt)
 
     def test_historical_news_is_explicit_and_not_described_as_current(self):
         news = {
@@ -330,7 +538,8 @@ class FinrobotContextTests(unittest.TestCase):
     def test_gemini_diagnostic_output_is_replaced_by_a_clean_answer(self):
         diagnostic = (
             "Fundamentals score: 70/100. Weighted signal=4.0. "
-            "Base change=0.3. Provider status: available."
+            "Base change=0.3. Provider status: available. "
+            "The crude-oil coefficient is -0.8."
         )
         with patch("Rag_model.llm.finrobot_agent._call_gemini", return_value=diagnostic):
             with patch.dict("os.environ", {"LLM_PROVIDER": "gemini", "GEMINI_API_KEY": "test-key"}):
@@ -343,6 +552,21 @@ class FinrobotContextTests(unittest.TestCase):
         self.assertNotIn("weighted signal", result["answer"].lower())
         self.assertNotIn("score", result["answer"].lower())
         self.assertNotIn("provider status", result["answer"].lower())
+        self.assertNotIn("coefficient", result["answer"].lower())
+
+    def test_ripple_answer_cannot_expose_raw_coefficient_or_formula(self):
+        context = {"response_domain": "economic_ripple"}
+        coefficient_valid, _ = _validate_answer_consistency(
+            "The crude-oil coefficient is -0.8.",
+            context,
+        )
+        formula_valid, _ = _validate_answer_consistency(
+            "The impact uses shock × coefficient.",
+            context,
+        )
+
+        self.assertFalse(coefficient_valid)
+        self.assertFalse(formula_valid)
 
     def test_fundamental_follow_up_only_returns_the_requested_debt_evidence(self):
         result = generate_finrobot_response(research_document(), "What about debt?", fast=True)
@@ -370,7 +594,10 @@ class FinrobotContextTests(unittest.TestCase):
                 result = generate_finrobot_response(research_document(), "What is the 6-month outlook?")
 
         self.assertEqual(result["provider"], "fallback")
-        self.assertEqual(result["reasoning_context"]["llm_error"], "simulated Gemini failure")
+        self.assertEqual(
+            result["reasoning_context"]["llm_error"],
+            "AI provider request failed (RuntimeError).",
+        )
         self.assertIn("scenario outlook for 6 months", result["answer"])
 
     def test_fallback_lists_actual_headline_for_news_follow_up(self):

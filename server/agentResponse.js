@@ -11,15 +11,35 @@ function normalizeAgentResponse(payload, symbol) {
   }
 
   return {
-    ...source,
-    ...nested,
     success: true,
     symbol: source.symbol || symbol,
-    answer,
-    response: source.response && typeof source.response === 'object'
-      ? { ...nested, answer }
-      : undefined,
+    answer: nested.provider === 'fallback'
+      ? `AI provider unavailable or response could not be verified. Evidence-based fallback follows.\n\n${answer}`
+      : answer,
   }
 }
 
-module.exports = { normalizeAgentResponse }
+function isCacheableAgentResponse(payload) {
+  const provider = payload?.response?.provider
+  return Boolean(provider && provider !== 'fallback')
+}
+
+function normalizeStrengthResponse(payload) {
+  const source = payload && typeof payload === 'object' ? payload : {}
+  if (!source.ai || typeof source.ai !== 'object') return source
+  const answer = String(source.ai.answer ?? '').trim()
+  return { ...source, ai: answer ? { answer } : null }
+}
+
+function buildAgentResponseCacheKey({ symbol, query, cacheGeneration, model, userId }) {
+  const normalizedQuery = String(query || '').trim().replace(/\s+/g, ' ').toLowerCase()
+  return [
+    userId || '',
+    symbol || '',
+    normalizedQuery,
+    cacheGeneration || '',
+    model || '',
+  ].join('::')
+}
+
+module.exports = { buildAgentResponseCacheKey, normalizeAgentResponse, normalizeStrengthResponse, isCacheableAgentResponse }

@@ -250,14 +250,36 @@ def _latest_question(query: str) -> str:
 def _company_document_types(question_plan: Any) -> list[str]:
     intent = _plan_field(question_plan, "intent", "")
     metric = str(_plan_field(question_plan, "requested_metric", "") or "")
+    required_evidence = _plan_field(question_plan, "required_evidence", ()) or ()
+    if intent == "industry_growth":
+        return ["industry_report"]
+    if intent in {"company_catalyst", "financial_impact"}:
+        return [
+            "annual_report",
+            "quarterly_report",
+            "financial_disclosure",
+            "exchange_announcement",
+            "investor_presentation",
+            "company_profile",
+            "industry_report",
+        ]
     if intent == "company_business":
         if metric == "company_disclosures":
             return ["annual_report", "quarterly_report", "financial_disclosure", "exchange_announcement"]
+        if metric == "segment_analysis":
+            return ["annual_report", "quarterly_report", "investor_presentation", "company_profile"]
+        if metric == "commercial_pipeline":
+            return ["exchange_announcement", "financial_disclosure", "annual_report", "quarterly_report", "investor_presentation"]
+        if metric in {"expansion_plans", "operational_capacity"}:
+            return ["annual_report", "quarterly_report", "exchange_announcement", "investor_presentation"]
         if metric == "management_commentary":
             return ["annual_report", "quarterly_report", "investor_presentation"]
         return ["company_profile", "annual_report", "quarterly_report", "investor_presentation"]
     if intent == "risk_analysis":
-        return ["annual_report", "quarterly_report", "financial_disclosure", "exchange_announcement"]
+        types = ["annual_report", "quarterly_report", "financial_disclosure", "exchange_announcement"]
+        if "industry_data" in required_evidence:
+            types.append("industry_report")
+        return types
     if "quarterly_statements" in (_plan_field(question_plan, "required_evidence", ()) or ()):
         return ["quarterly_report", "financial_disclosure", "exchange_announcement"]
     if "financial_statements" in (_plan_field(question_plan, "required_evidence", ()) or ()):
@@ -281,7 +303,7 @@ def retrieve_company_knowledge(
         "retrieved_at": datetime.now(timezone.utc).isoformat(),
         "warnings": [],
     }
-    if "company_documents" not in required_evidence:
+    if not {"company_documents", "industry_data"}.intersection(required_evidence):
         return {**base, "status": "not_requested"}
     if not symbol:
         return {**base, "warnings": ["No active stock was available for company-document retrieval."]}
@@ -338,7 +360,7 @@ def retrieve_company_knowledge(
             or not math.isfinite(score)
             or score < COMPANY_KNOWLEDGE_MIN_SCORE
             or metadata.get("document_type") not in _company_document_types(question_plan)
-            or metadata.get("source_type") not in {"regulator", "company_ir", "secondary_provider"}
+            or metadata.get("source_type") not in {"regulator", "company_ir", "secondary_provider", "industry_source"}
             or not str(candidate.get("text") or "").strip()
         ):
             continue
@@ -371,10 +393,18 @@ def retrieve_company_knowledge(
 
     if not valid_candidates:
         status = "low_confidence" if candidates else "empty"
+        requested_company_docs = "company_documents" in required_evidence
+        requested_industry_data = "industry_data" in required_evidence
+        if requested_company_docs and requested_industry_data:
+            evidence_label = "company disclosures or dated industry research"
+        elif requested_industry_data:
+            evidence_label = "dated industry research"
+        else:
+            evidence_label = "company documents"
         message = (
-            "No company documents met the relevance threshold."
+            f"No {evidence_label} met the relevance and source requirements."
             if candidates else
-            "No indexed company documents matched this stock and document type."
+            f"No indexed {evidence_label} matched this stock and question."
         )
         return {**base, "status": status, "warnings": [message]}
 
@@ -433,7 +463,11 @@ def retrieve_company_knowledge(
             "reporting_period": metadata["reporting_period"],
             "publication_date": published.date().isoformat(),
             "retrieved_at": base["retrieved_at"],
-            "evidence_kind": "retrieved_document_text",
+            "evidence_kind": (
+                "industry_research"
+                if metadata.get("source_type") == "industry_source"
+                else "retrieved_document_text"
+            ),
             "source_name": metadata["source_name"],
             "source_url": metadata["source_url"],
             "source_type": metadata.get("source_type") or "unknown",
@@ -452,6 +486,24 @@ def retrieve_company_knowledge(
         key=lambda item: (item["relevance_score"], item["publication_date"]),
         reverse=True,
     )
+    requested_company_docs = "company_documents" in required_evidence
+    requested_industry_data = "industry_data" in required_evidence
+    if requested_company_docs and requested_industry_data:
+        category_documents = []
+        for is_industry in (False, True):
+            preferred = next(
+                (
+                    item for item in documents
+                    if (item["source_type"] == "industry_source") == is_industry
+                ),
+                None,
+            )
+            if preferred:
+                category_documents.append(preferred)
+        selected = {item["source_url"] for item in category_documents}
+        documents = category_documents + [
+            item for item in documents if item["source_url"] not in selected
+        ]
     documents = documents[:COMPANY_KNOWLEDGE_MAX_RESULTS]
     source_periods: dict[tuple[str, str], set[str]] = {}
     for item in documents:
@@ -463,6 +515,10 @@ def retrieve_company_knowledge(
         item["possible_source_conflict"] = key in conflict_keys
 
     warnings = []
+    if requested_company_docs and not any(item["source_type"] != "industry_source" for item in documents):
+        warnings.append("No relevant dated company disclosure matched this question.")
+    if requested_industry_data and not any(item["source_type"] == "industry_source" for item in documents):
+        warnings.append("No relevant dated industry research from an allowed source matched this question.")
     if any(item["possible_source_conflict"] for item in documents):
         warnings.append("Multiple source URLs cover the same document type and reporting period; verify any conflicting details.")
     if all(item["freshness_status"] == "stale" for item in documents):

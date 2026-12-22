@@ -44,6 +44,7 @@ COMPANY_DOCUMENT_TYPES = {
     "exchange_announcement",
     "investor_presentation",
     "company_profile",
+    "industry_report",
 }
 REGULATOR_DOMAINS = {
     "nseindia.com",
@@ -51,6 +52,12 @@ REGULATOR_DOMAINS = {
     "sebi.gov.in",
     "mca.gov.in",
     "sec.gov",
+}
+INDUSTRY_RESEARCH_DOMAINS = {
+    "data.gov.in",
+    "iea.org",
+    "meity.gov.in",
+    "pib.gov.in",
 }
 COMPANY_DOCUMENT_CHUNK_CHARS = 3500
 COMPANY_DOCUMENT_CHUNK_OVERLAP = 300
@@ -95,23 +102,35 @@ def _embedding_cache_key(text: str, task_type: str) -> str:
     return digest
 
 
+def _safe_embedding_request_error(error: requests.RequestException) -> str:
+    response = getattr(error, "response", None)
+    status_code = getattr(response, "status_code", None)
+    if isinstance(status_code, int):
+        return f"Gemini embedding request failed with HTTP {status_code}."
+    return f"Gemini embedding request failed ({type(error).__name__})."
+
+
 def _embed_with_gemini(text: str, task_type: str) -> list[float]:
     if not GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY is required for semantic embeddings.")
 
-    response = requests.post(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{EMBEDDING_MODEL}:embedContent",
-        params={"key": GEMINI_API_KEY},
-        json={
-            "model": f"models/{EMBEDDING_MODEL}",
-            "content": {
-                "parts": [{"text": text}],
+    try:
+        response = requests.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{EMBEDDING_MODEL}:embedContent",
+            headers={"x-goog-api-key": GEMINI_API_KEY},
+            json={
+                "model": f"models/{EMBEDDING_MODEL}",
+                "content": {
+                    "parts": [{"text": text}],
+                },
+                "taskType": task_type,
             },
-            "taskType": task_type,
-        },
-        timeout=45,
-    )
-    response.raise_for_status()
+            timeout=45,
+        )
+        response.raise_for_status()
+    except requests.RequestException as error:
+        raise RuntimeError(_safe_embedding_request_error(error)) from None
+
     payload = response.json()
     values = (payload.get("embedding") or {}).get("values") or []
 
@@ -127,22 +146,26 @@ def _embed_batch_with_gemini(texts: list[str], task_type: str) -> list[list[floa
     if not texts:
         return []
 
-    response = requests.post(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{EMBEDDING_MODEL}:batchEmbedContents",
-        params={"key": GEMINI_API_KEY},
-        json={
-            "requests": [
-                {
-                    "model": f"models/{EMBEDDING_MODEL}",
-                    "content": {"parts": [{"text": text}]},
-                    "taskType": task_type,
-                }
-                for text in texts
-            ],
-        },
-        timeout=60,
-    )
-    response.raise_for_status()
+    try:
+        response = requests.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{EMBEDDING_MODEL}:batchEmbedContents",
+            headers={"x-goog-api-key": GEMINI_API_KEY},
+            json={
+                "requests": [
+                    {
+                        "model": f"models/{EMBEDDING_MODEL}",
+                        "content": {"parts": [{"text": text}]},
+                        "taskType": task_type,
+                    }
+                    for text in texts
+                ],
+            },
+            timeout=60,
+        )
+        response.raise_for_status()
+    except requests.RequestException as error:
+        raise RuntimeError(_safe_embedding_request_error(error)) from None
+
     payload = response.json()
     embeddings = payload.get("embeddings") or []
     if len(embeddings) != len(texts):
@@ -329,7 +352,13 @@ def _validate_company_document(record: dict[str, Any], requested_symbol: str) ->
         raise ValueError("Company document source_url must be a credential-free HTTPS URL.")
 
     source_type = None
-    if any(_host_is_domain(host, domain) for domain in REGULATOR_DOMAINS):
+    if document_type == "industry_report":
+        if not any(_host_is_domain(host, domain) for domain in INDUSTRY_RESEARCH_DOMAINS):
+            raise ValueError(
+                "Industry research URL must use an allowed official data or industry research domain."
+            )
+        source_type = "industry_source"
+    elif any(_host_is_domain(host, domain) for domain in REGULATOR_DOMAINS):
         source_type = "regulator"
     else:
         company_domain = _cached_company_domain(requested_symbol)

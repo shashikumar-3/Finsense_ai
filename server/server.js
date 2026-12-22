@@ -1,6 +1,6 @@
 const fs = require('fs')
 const path = require('path')
-const { normalizeAgentResponse } = require('./agentResponse')
+const { buildAgentResponseCacheKey, normalizeAgentResponse, normalizeStrengthResponse, isCacheableAgentResponse } = require('./agentResponse')
 const dotenv = require('dotenv')
 
 const environmentRoot = path.resolve(__dirname, '..')
@@ -39,6 +39,8 @@ const { buildPortfolioReport, buildFinancialReport, buildStockReport, reportCsv,
 const {
   applyPortfolioImpacts,
   applyStockImpacts,
+  buildDeterministicRippleExplanation,
+  projectPublicRippleResult,
   SECTOR_COEFFICIENTS,
   simulateRipple,
 } = require('./rippleAnalysis')
@@ -73,9 +75,13 @@ const marketOverviewSymbols = [
   'SUNPHARMA',
   'TATAMOTORS',
 ]
-const ragVenvPython = path.join(ragRoot, 'venv', 'Scripts', 'python.exe')
+const ragVenvPythonCandidates = [
+  process.env.PYTHON_EXECUTABLE,
+  path.join(ragRoot, 'venv', 'Scripts', 'python.exe'),
+  path.join(ragRoot, 'venv', 'bin', 'python'),
+].filter(Boolean)
 let macroLiveCache = { expiresAt: 0, observations: [] }
-const pythonExecutable = fs.existsSync(ragVenvPython) ? ragVenvPython : 'python'
+const pythonExecutable = ragVenvPythonCandidates.find((candidate) => fs.existsSync(candidate)) || (process.platform === 'win32' ? 'python' : 'python3')
 const agentResponseCache = new Map()
 const portfolioInsightCache = new Map()
 const marketResponseCache = new Map()
@@ -198,12 +204,12 @@ app.get('/', (req, res) => {
 })
 
 function sendServerError(res, message, error, status = 500) {
-  console.error(message, error)
+  console.error(message, error?.name || 'Error')
 
   return res.status(status).json({
     success: false,
     message,
-    detail: process.env.NODE_ENV === 'development' ? error?.message : undefined,
+    detail: process.env.NODE_ENV === 'development' ? error?.name : undefined,
   })
 }
 
@@ -309,7 +315,7 @@ function loadNseSymbolsFromDisk() {
 
     return normalizeCachedSymbols(payload)
   } catch (error) {
-    console.warn('Unable to load the local NSE symbol cache.', error.message)
+    console.warn('Unable to load the local NSE symbol cache.', error.name)
     return []
   }
 }
@@ -375,17 +381,11 @@ function extractJson(text) {
 }
 
 function formatRagCommand(args) {
-  return [pythonExecutable, ragServicePath, ...args].join(' ')
-}
-
-function truncateLog(value, limit = 500) {
-  const normalized = String(value || '').trim()
-  return normalized.length > limit ? `${normalized.slice(0, limit)}...` : normalized
+  return String(args[0] || 'unknown')
 }
 
 async function runRagCommand(args, { timeout = 20 * 60 * 1000 } = {}) {
   let stdout = ''
-  let stderr = ''
   const command = formatRagCommand(args)
 
   try {
@@ -403,7 +403,6 @@ async function runRagCommand(args, { timeout = 20 * 60 * 1000 } = {}) {
       },
     )
     stdout = execResult.stdout
-    stderr = execResult.stderr
   } catch (err) {
     if (err.killed || err.signal === 'SIGTERM') {
       throw new Error(
@@ -412,9 +411,8 @@ async function runRagCommand(args, { timeout = 20 * 60 * 1000 } = {}) {
     }
 
     const exitCode = err.code ?? 'unknown'
-    const diagnostic = truncateLog(err.stderr || err.stdout || err.message)
     throw new Error(
-      `RAG command failed (exit code ${exitCode}): ${command}${diagnostic ? `; ${diagnostic}` : ''}`,
+      `RAG command failed (exit code ${exitCode}): ${command}`,
     )
   }
 
@@ -423,9 +421,8 @@ async function runRagCommand(args, { timeout = 20 * 60 * 1000 } = {}) {
     return parsed
   }
 
-  const errorSummary = truncateLog(stderr) || truncateLog(stdout, 300)
   throw new Error(
-    `Unable to parse RAG output (exit code 0): ${command}${errorSummary ? `; ${errorSummary}` : ''}`,
+    `Unable to parse RAG output (exit code 0): ${command}`,
   )
 }
 
@@ -442,11 +439,6 @@ function appendArg(args, flag, value) {
   if (value !== undefined && value !== null && String(value) !== '') {
     args.push(flag, String(value))
   }
-}
-
-function buildAgentCacheKey({ symbol, query, updatedAt, model, userId }) {
-  const normalizedQuery = String(query || '').trim().replace(/\s+/g, ' ').toLowerCase()
-  return [userId || '', symbol || '', normalizedQuery, updatedAt || '', model || ''].join('::')
 }
 
 function resolveComparisonSymbol(question, primarySymbol, directory = []) {
@@ -631,7 +623,7 @@ async function savePortfolioTransaction(req, res, transactionId = '') {
   } catch (error) {
     const status = Number.isInteger(error?.status) ? error.status : 502
     if ([400, 401, 404, 422, 503].includes(status)) return res.status(status).json({ success: false, code: status === 401 ? 'UNAUTHORIZED' : 'TRANSACTION_UNAVAILABLE', message: error.message })
-    console.error(`[portfolio] transaction save failed errorType=${error?.name || 'Error'} message=${truncateLog(error?.message, 240)}`)
+    console.error(`[portfolio] transaction save failed errorType=${error?.name || 'Error'}`)
     return res.status(502).json({ success: false, code: 'TRANSACTION_UNAVAILABLE', message: 'Unable to resolve the historical market price for this transaction.' })
   }
 }
@@ -670,7 +662,7 @@ app.get('/api/portfolio/:portfolioId/accounting', async (req, res) => {
   } catch (error) {
     const status = Number.isInteger(error?.status) ? error.status : 502
     if ([400, 401, 404, 422, 503].includes(status)) return res.status(status).json({ success: false, code: status === 401 ? 'UNAUTHORIZED' : 'PORTFOLIO_ACCOUNTING_UNAVAILABLE', message: error.message })
-    console.error(`[portfolio] accounting failed errorType=${error?.name || 'Error'} message=${truncateLog(error?.message, 240)}`)
+    console.error(`[portfolio] accounting failed errorType=${error?.name || 'Error'}`)
     return res.status(502).json({ success: false, code: 'PORTFOLIO_ACCOUNTING_UNAVAILABLE', message: 'Unable to calculate the portfolio accounting summary.' })
   }
 })
@@ -762,11 +754,15 @@ app.get('/api/strength/:symbol', async (req, res) => {
     }
     const result = await runRagCommand(args, { timeout: 180000 })
     console.info(`[strength] completed symbol=${normalizedSymbol} elapsedMs=${Date.now() - startedAt}`)
+    if (toBoolean(req.query.withAi, false) && result?.ai && typeof result.ai === 'object') {
+      const answer = sanitizeAiText(result.ai.answer)
+      return res.json(normalizeStrengthResponse({ ...result, ai: answer ? { answer } : null }))
+    }
     return res.json(result)
   } catch (error) {
     console.error(
       `[strength] failed symbol=${normalizedSymbol || 'unresolved'} elapsedMs=${Date.now() - startedAt} ` +
-        `errorType=${error?.name || 'Error'} message=${truncateLog(error?.message, 300)}`,
+        `errorType=${error?.name || 'Error'}`,
     )
     const status = Number.isInteger(error?.status) ? error.status : 500
     if ([400, 401, 403, 429, 503].includes(status)) return res.status(status).json({ success: false, code: status === 401 ? 'UNAUTHORIZED' : status === 403 ? 'FORBIDDEN' : status === 429 ? 'RATE_LIMITED' : 'REQUEST_INVALID', message: error.message })
@@ -1029,19 +1025,20 @@ app.post('/api/agent/respond', async (req, res) => {
 
     const currentModel = fast
       ? 'market-snapshot-v2'
-      : process.env.LLM_MODEL || process.env.LLM_PROVIDER || 'gemini-2.0-flash'
+      : process.env.LLM_MODEL || process.env.LLM_PROVIDER || 'gemini-3.5-flash-lite'
 
-    const cacheKey = buildAgentCacheKey({
+    const cacheKey = buildAgentResponseCacheKey({
       symbol: normalizedSymbol,
       query: `${history.map((item) => `${item.role}:${item.content}`).join('\n')}\n${query}`,
-      model: currentModel,
       userId: user.id,
+      cacheGeneration: Math.floor(Date.now() / 60_000),
+      model: currentModel,
     })
 
     const cachedResponse = !refresh ? getCachedAgentResponse(cacheKey) : null
     if (cachedResponse) {
       try {
-        return res.json({ ...normalizeAgentResponse(cachedResponse, normalizedSymbol), cached: true })
+        return res.json(normalizeAgentResponse(cachedResponse, normalizedSymbol))
       } catch (error) {
         // Do not keep malformed cached responses capable of rendering an empty chat bubble.
         agentResponseCache.delete(cacheKey)
@@ -1059,7 +1056,7 @@ app.post('/api/agent/respond', async (req, res) => {
       } catch (error) {
         // A comparison peer is optional. The selected stock response remains valid
         // when the directory provider is temporarily unavailable.
-        console.warn('[agent] comparison symbol resolution unavailable:', truncateLog(error?.message, 160))
+        console.warn('[agent] comparison symbol resolution unavailable:', error?.name || 'Error')
       }
     }
     if (fast) {
@@ -1073,11 +1070,8 @@ app.post('/api/agent/respond', async (req, res) => {
     }
 
     const result = await runRagCommand(args, { timeout: 120000 })
-    const payload = {
-      ...normalizeAgentResponse(result, normalizedSymbol),
-      cached: false,
-    }
-    setCachedAgentResponse(cacheKey, payload)
+    const payload = normalizeAgentResponse(result, normalizedSymbol)
+    if (isCacheableAgentResponse(result)) setCachedAgentResponse(cacheKey, payload)
     return res.json(payload)
   } catch (error) {
     const status = Number.isInteger(error?.status) ? error.status : 500
@@ -1114,28 +1108,27 @@ app.post('/api/portfolio/:portfolioId/insights', async (req, res) => {
     const facts = validatePortfolioInsightPayload(req.body || {}, holdings || [], portfolio)
     const cacheKey = buildPortfolioInsightCacheKey(user.id, portfolioId, facts)
     const cached = getCachedPortfolioInsight(cacheKey)
-    if (cached) return res.json({ ...cached, cached: true })
+    if (cached) return res.json(cached)
 
-    const result = await runRagCommand(
-      ['portfolio', '--query', buildPortfolioInsightQuery(), '--facts', JSON.stringify(facts)],
-      { timeout: 120000 },
-    )
-    const providerUnavailable = result?.provider === 'fallback' || result?.provider === 'deterministic'
-    const answer = sanitizeAiText(result?.response || result?.answer) || (providerUnavailable ? buildDeterministicPortfolioInsight(facts) : '')
-    if (!answer) {
-      return res.status(503).json({ success: false, code: 'AI_UNAVAILABLE', message: 'AI insights are unavailable. Deterministic portfolio analysis remains available.' })
+    let result = null
+    try {
+      result = await runRagCommand(
+        ['portfolio', '--query', buildPortfolioInsightQuery(), '--facts', JSON.stringify(facts)],
+        { timeout: 120000 },
+      )
+    } catch (error) {
+      console.warn(`[portfolio-insights] generation failed errorType=${error?.name || 'Error'}`)
     }
+    const providerUnavailable = result?.provider === 'fallback' || result?.provider === 'deterministic'
+    const answer = providerUnavailable || !result
+      ? buildDeterministicPortfolioInsight(facts)
+      : sanitizeAiText(result?.response || result?.answer) || buildDeterministicPortfolioInsight(facts)
     const payload = {
       success: true,
-      cached: false,
       answer,
       generatedAt: new Date().toISOString(),
-      provider: sanitizeAiText(result.provider || 'deterministic', 80),
-      model: sanitizeAiText(result.model, 120),
       limitations: [
-        result?.provider === 'fallback' || result?.provider === 'deterministic'
-          ? 'The configured AI provider was unavailable; this is a deterministic explanation of the supplied verified facts.'
-          : 'This interpretation is grounded in the supplied ledger and computed analysis.',
+        'This interpretation uses the supplied ledger and computed analysis; unavailable inputs remain unestimated.',
         'It is educational decision support, not a forecast or personalized buy/sell instruction.',
       ],
     }
@@ -1146,8 +1139,8 @@ app.post('/api/portfolio/:portfolioId/insights', async (req, res) => {
     if (status === 401 || status === 404 || status === 400 || status === 503) {
       return res.status(status).json({ success: false, code: status === 401 ? 'UNAUTHORIZED' : 'AI_UNAVAILABLE', message: error.message })
     }
-    console.error('Portfolio insight request failed.', error?.message || error)
-    return res.status(502).json({ success: false, code: 'AI_PROVIDER_ERROR', message: 'Unable to generate portfolio insights. Deterministic analysis remains available.' })
+    console.error('Portfolio insight request failed.', error?.name || 'Error')
+    return res.status(502).json({ success: false, code: 'PORTFOLIO_EXPLANATION_UNAVAILABLE', message: 'Unable to load the portfolio inputs needed for an explanation. The portfolio analysis remains available.' })
   }
 })
 
@@ -1215,7 +1208,7 @@ app.get('/api/portfolio/:portfolioId/behavior', async (req, res) => {
     if (status === 401 || status === 404 || status === 400 || status === 503) {
       return res.status(status).json({ success: false, code: status === 401 ? 'UNAUTHORIZED' : 'BEHAVIOR_UNAVAILABLE', message: error.message })
     }
-    console.error('Portfolio behavior request failed.', error?.message || error)
+    console.error('Portfolio behavior request failed.', error?.name || 'Error')
     return res.status(502).json({ success: false, code: 'BEHAVIOR_UNAVAILABLE', message: 'Unable to load behavior analysis.' })
   }
 })
@@ -1231,7 +1224,7 @@ function plannerError(res, error, fallback = 'Financial planner request failed.'
     })
   }
   if (status === 400 || status === 401 || status === 404 || status === 503) return res.status(status).json({ success: false, code: status === 401 ? 'UNAUTHORIZED' : 'PLANNER_ERROR', message: error.message })
-  console.error('Financial planner request failed.', error?.message || error)
+  console.error('Financial planner request failed.', error?.name || 'Error')
   return res.status(502).json({ success: false, code: 'PLANNER_UNAVAILABLE', message: fallback })
 }
 
@@ -1241,7 +1234,7 @@ function reportError(res, error, fallback = 'Report generation failed.') {
     return res.status(503).json({ success: false, code: 'PLANNER_MIGRATION_MISSING', message: 'The Financial Planner data is not available in the development database. Apply the Phase 6 testing migration, then retry this report.' })
   }
   if ([400, 401, 404, 503].includes(status)) return res.status(status).json({ success: false, code: status === 401 ? 'UNAUTHORIZED' : 'REPORT_ERROR', message: error.message })
-  console.error(`[reports] errorType=${error?.name || 'Error'} message=${truncateLog(error?.message, 240)}`)
+  console.error(`[reports] errorType=${error?.name || 'Error'}`)
   return res.status(502).json({ success: false, code: 'REPORT_UNAVAILABLE', message: fallback })
 }
 
@@ -1398,14 +1391,38 @@ app.post('/api/financial-planner/explain', async (req, res) => {
     const data = await loadPlannerData(client, user.id)
     const analysis = calculatePlanner(data)
     const fallback = buildPlannerExplanation(analysis)
-    if (!process.env.GEMINI_API_KEY && !process.env.LLM_API_KEY) return res.json({ success: true, provider: 'deterministic_fallback', answer: fallback })
+    if (!process.env.GEMINI_API_KEY && !process.env.LLM_API_KEY) return res.json({ success: true, answer: fallback })
     try {
-      const facts = { cashFlow: analysis.cashFlow, projection: { endingNominal: analysis.projection.endingNominal, endingReal: analysis.projection.endingReal }, goals: analysis.goals, alerts: analysis.alerts, methodology: analysis.methodology }
-      const result = await runRagCommand(['portfolio', '--query', 'Explain this financial plan using only the verified calculated facts supplied below. Do not change or invent any numbers. Use short headings: Current position, Main takeaways, Uncertainty, and Disclaimer. Do not give buy or sell instructions.', '--facts', JSON.stringify({ portfolio: { name: 'Financial Planner' }, computed: facts })], { timeout: 120000 })
+      const facts = {
+        explanation_type: 'financial_plan',
+        currency: analysis.currency,
+        cashFlow: analysis.cashFlow,
+        inputCoverage: analysis.inputCoverage,
+        totalAssets: analysis.totalAssets,
+        assetCoverage: analysis.assetCoverage,
+        projection: {
+          endingNominal: analysis.projection.endingNominal,
+          endingReal: analysis.projection.endingReal,
+          totalContributions: analysis.projection.totalContributions,
+          investmentGrowth: analysis.projection.investmentGrowth,
+          assumptions: analysis.projection.assumptions,
+        },
+        goals: analysis.goals,
+        emergencyFund: analysis.emergencyFund,
+        alerts: analysis.alerts,
+        methodology: analysis.methodology,
+      }
+      const result = await runRagCommand([
+        'portfolio',
+        '--query',
+        'Explain this calculated household financial plan using only the supplied figures. Distinguish entered values from defaults and estimates, nominal from real estimates, assumptions from outcomes, and goal shortfalls from goals beyond the projection horizon. Name missing inputs naturally; do not invent values, guarantee outcomes, or provide buy/sell instructions.',
+        '--facts',
+        JSON.stringify({ portfolio: { name: 'Financial Planner' }, computed: facts }),
+      ], { timeout: 120000 })
       const answer = sanitizeAiText(result?.response)
-      if (answer && result?.provider !== 'fallback' && result?.provider !== 'deterministic') return res.json({ success: true, provider: sanitizeAiText(result.provider, 80), answer })
+      if (answer && result?.provider !== 'fallback' && result?.provider !== 'deterministic') return res.json({ success: true, answer })
     } catch (aiError) { console.warn(`[planner] explanation fallback errorType=${aiError?.name || 'Error'}`) }
-    return res.json({ success: true, provider: 'deterministic_fallback', answer: fallback })
+    return res.json({ success: true, answer: fallback })
   } catch (error) { return plannerError(res, error, 'Unable to explain the financial plan.') }
 })
 
@@ -1598,10 +1615,16 @@ app.post('/api/ripple/simulate', async (req, res) => {
     if (targetType === 'stock') {
       const symbols = Array.isArray(target.symbols) ? target.symbols.slice(0, 25) : []
       const metadata = await loadCachedRippleMetadata(symbols)
-      return res.json({ success: true, ...applyStockImpacts(result, metadata), coverage: { requestedStocks: symbols.length, metadataRecords: metadata.length } })
+      return res.json({
+        success: true,
+        ...projectPublicRippleResult(applyStockImpacts(result, metadata)),
+        coverage: { requestedStocks: symbols.length, metadataRecords: metadata.length },
+      })
     }
 
-    if (targetType !== 'portfolio') return res.json({ success: true, ...result })
+    if (targetType !== 'portfolio') {
+      return res.json({ success: true, ...projectPublicRippleResult(result) })
+    }
 
     const portfolioId = String(target.portfolioId || '').trim()
     if (!/^[0-9a-f-]{36}$/i.test(portfolioId)) {
@@ -1638,11 +1661,14 @@ app.post('/api/ripple/simulate', async (req, res) => {
     ])
     const quotes = Object.fromEntries(quoteResults)
     const withStocks = applyStockImpacts(result, metadata)
-    return res.json({ success: true, portfolio: { id: portfolio.id, name: portfolio.name, baseCurrency: portfolio.base_currency }, ...applyPortfolioImpacts(withStocks, activeHoldings, quotes, portfolio.base_currency) })
+    return res.json({
+      success: true,
+      ...projectPublicRippleResult(applyPortfolioImpacts(withStocks, activeHoldings, quotes, portfolio.base_currency)),
+    })
   } catch (error) {
     const status = Number.isInteger(error?.status) ? error.status : 400
     if (status === 401 || status === 404 || status === 400 || status === 503) return res.status(status).json({ success: false, code: status === 401 ? 'UNAUTHORIZED' : 'RIPPLE_REQUEST_INVALID', message: error.message })
-    console.error(`[ripple] simulation failed errorType=${error?.name || 'Error'} message=${truncateLog(error?.message, 300)}`)
+    console.error(`[ripple] simulation failed errorType=${error?.name || 'Error'}`)
     return res.status(502).json({ success: false, code: 'RIPPLE_UNAVAILABLE', message: 'Economic ripple simulation is temporarily unavailable.' })
   }
 })
@@ -1659,35 +1685,24 @@ app.post('/api/ripple/explain', async (req, res) => {
       if (error) throw error
       if (!portfolio) return res.status(404).json({ success: false, code: 'PORTFOLIO_NOT_FOUND', message: 'Portfolio not found.' })
     }
-    const facts = { scenario: body.scenario || {}, sectorImpacts: body.sectorImpacts || [], stockImpacts: body.stockImpacts || [], portfolio: body.portfolio || {}, assumptions: body.assumptions || [], limitations: body.limitations || [] }
-    const result = await runRagCommand(['portfolio', '--query', 'Explain this deterministic economic ripple scenario without changing any numbers.', '--facts', JSON.stringify({ portfolio: { name: 'Economic Ripple Scenario' }, computed: facts })], { timeout: 120000 })
+    const facts = { explanation_type: 'economic_ripple', scenario: body.scenario || {}, sectorImpacts: body.sectorImpacts || [], stockImpacts: body.stockImpacts || [], portfolio: body.portfolio || {}, assumptions: body.assumptions || [], limitations: body.limitations || [] }
+    const deterministicAnswer = buildDeterministicRippleExplanation(facts)
+    let result = null
+    try {
+      result = await runRagCommand(['portfolio', '--query', 'Explain this deterministic economic ripple scenario without changing any numbers.', '--facts', JSON.stringify({ portfolio: { name: 'Economic Ripple Scenario' }, computed: facts })], { timeout: 120000 })
+    } catch (error) {
+      console.warn(`[ripple] explanation generation failed errorType=${error?.name || 'Error'}`)
+    }
     const providerUnavailable = result?.provider === 'fallback' || result?.provider === 'deterministic'
-    const shocks = Array.isArray(facts.scenario?.shocks) ? facts.scenario.shocks : []
-    const stockImpacts = Array.isArray(facts.stockImpacts) ? facts.stockImpacts.filter((item) => item?.modeledImpactPct !== null && item?.modeledImpactPct !== undefined && Number.isFinite(Number(item.modeledImpactPct))) : []
-    const sectorImpacts = Array.isArray(facts.sectorImpacts) ? facts.sectorImpacts.filter((item) => item?.modeledImpactPct !== null && item?.modeledImpactPct !== undefined && Number.isFinite(Number(item.modeledImpactPct))) : []
-    const impacts = stockImpacts.length ? stockImpacts : sectorImpacts
-    const strongest = [...impacts].sort((left, right) => Math.abs(Number(right.modeledImpactPct)) - Math.abs(Number(left.modeledImpactPct)))[0]
-    const shockText = shocks.map((item) => `${item.label || item.key}: ${item.shock} ${item.shockLabel || ''}`.trim()).join(', ')
-    const deterministicAnswer = [
-      `Scenario: ${shockText || 'No shock details were supplied.'}`,
-      strongest
-        ? `Modeled stock impact: ${strongest.symbol || 'Selected stock'}${strongest.sector ? ` (${strongest.sector})` : ''} is estimated at ${Number(strongest.modeledImpactPct).toLocaleString('en-IN', { maximumFractionDigits: 2 })}% under the configured economic transmission assumptions.`
-        : 'Modeled stock impact is unavailable because no numeric stock or sector result was returned.',
-      strongest?.modeledImpactPct < 0
-        ? 'Interpretation: the selected macroeconomic changes create modeled pressure for this stock through its classified sector. This is a sensitivity result, not an observed price move or a forecast.'
-        : strongest
-          ? 'Interpretation: the selected macroeconomic changes create modeled support for this stock through its classified sector. This is a sensitivity result, not an observed price move or a forecast.'
-          : 'Interpretation: no supported relationship was available for a reliable directional explanation.',
-      `Limitations: ${facts.limitations?.join(' ') || 'Coefficients are illustrative, and company-specific effects are not modeled.'}`,
-    ].join('\n\n')
-    const answer = providerUnavailable ? deterministicAnswer : sanitizeAiText(result?.response || result?.answer)
-    if (!answer) return res.status(503).json({ success: false, code: 'AI_UNAVAILABLE', message: 'AI explanation is unavailable. The deterministic simulation remains available.' })
-    return res.json({ success: true, answer, provider: sanitizeAiText(result.provider || 'deterministic', 80), model: sanitizeAiText(result.model, 120), fallback: result?.provider === 'fallback' || result?.provider === 'deterministic' })
+    const answer = providerUnavailable || !result
+      ? deterministicAnswer
+      : sanitizeAiText(result?.response || result?.answer) || deterministicAnswer
+    return res.json({ success: true, answer })
   } catch (error) {
     const status = Number.isInteger(error?.status) ? error.status : 502
     if (status === 401 || status === 404 || status === 400 || status === 503) return res.status(status).json({ success: false, code: status === 401 ? 'UNAUTHORIZED' : 'AI_UNAVAILABLE', message: error.message })
-    console.error(`[ripple] explanation failed errorType=${error?.name || 'Error'} message=${truncateLog(error?.message, 300)}`)
-    return res.status(502).json({ success: false, code: 'AI_PROVIDER_ERROR', message: 'AI explanation is temporarily unavailable.' })
+    console.error(`[ripple] explanation failed errorType=${error?.name || 'Error'}`)
+    return res.status(502).json({ success: false, code: 'RIPPLE_EXPLANATION_UNAVAILABLE', message: 'Unable to prepare the explanation. The simulation results remain available.' })
   }
 })
 
@@ -1788,7 +1803,7 @@ app.use((error, req, res, next) => {
     return res.status(400).json({ success: false, code: 'INVALID_JSON', message: 'Request body must contain valid JSON.' })
   }
   if (res.headersSent) return next(error)
-  console.error(`Unhandled server error type=${error?.name || 'Error'} message=${truncateLog(error?.message, 240)}`)
+  console.error(`Unhandled server error type=${error?.name || 'Error'}`)
   return res.status(500).json({ success: false, code: 'INTERNAL_SERVER_ERROR', message: 'An internal server error occurred.' })
 })
 
@@ -1852,6 +1867,6 @@ app.listen(port, () => {
   // Keep startup and the first stock-board render local and fast. The remote
   // directory is refreshed afterwards without blocking requests.
   ensureNseSymbolsLoaded().catch((error) => {
-    console.warn('Unable to refresh the NSE symbol directory.', error.message)
+    console.warn('Unable to refresh the NSE symbol directory.', error.name)
   })
 })
