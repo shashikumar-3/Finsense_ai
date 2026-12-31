@@ -65,6 +65,8 @@ const productionHsts = helmet.hsts({ maxAge: 31536000, includeSubDomains: true, 
 const googleClientId = process.env.GOOGLE_CLIENT_ID
 const googleClient = new OAuth2Client(googleClientId)
 const yahooFinance = new YahooFinance({ suppressNotices: ['yahooSurvey'] })
+const { createMarketQuoteLoader } = require('./marketQuote')
+const loadMarketQuote = createMarketQuoteLoader(yahooFinance)
 const nseSymbolsUrl = 'https://archives.nseindia.com/content/equities/EQUITY_L.csv'
 const nseSymbolsRefreshMs = 24 * 60 * 60 * 1000
 const projectRoot = path.resolve(__dirname, '..')
@@ -669,7 +671,7 @@ app.get('/api/portfolio/:portfolioId/accounting', async (req, res) => {
     const symbols = [...new Set((transactions || []).filter((row) => Number(row.quantity) > 0).map((row) => String(row.symbol || '').toUpperCase()))]
     const quoteEntries = await Promise.all(symbols.map(async (symbol) => {
       try {
-        const quote = await yahooFinance.quote(`${normalizeNseSymbol(symbol)}.NS`)
+        const quote = await loadMarketQuote(`${normalizeNseSymbol(symbol)}.NS`)
         return [symbol, {
           price: Number.isFinite(Number(quote?.regularMarketPrice)) ? Number(quote.regularMarketPrice) : null,
           currency: quote?.currency || 'INR',
@@ -810,7 +812,7 @@ app.get('/api/market-overview', async (req, res) => {
       { symbol: 'SENSEX', yahooSymbol: '^BSESN' },
     ]
     const indexQuotes = await Promise.all(indexSymbols.map(async (index) => {
-      const data = await yahooFinance.quote(index.yahooSymbol)
+      const data = await loadMarketQuote(index.yahooSymbol)
       return {
         symbol: index.symbol,
         price: data.regularMarketPrice,
@@ -822,7 +824,7 @@ app.get('/api/market-overview', async (req, res) => {
 
     const stockResults = await Promise.allSettled(
       marketOverviewSymbols.map(async (symbol) => {
-        const data = await yahooFinance.quote(`${normalizeNseSymbol(symbol)}.NS`)
+        const data = await loadMarketQuote(`${normalizeNseSymbol(symbol)}.NS`)
         return {
           symbol,
           name: data.shortName || data.longName || symbol,
@@ -1134,7 +1136,7 @@ async function loadPortfolioMarket(holdings) {
   const symbols = [...new Set(holdings.filter(row => Number(row.quantity) > 0).map(row => normalizeNseSymbol(row.symbol)))]
   const entries = await Promise.all(symbols.map(async symbol => {
     const [quote, metadata] = await Promise.all([
-      (async () => { const key = `portfolio-quote:${symbol}`; const cached = getCachedMarketResponse(key); if (cached) return cached; const value = await yahooFinance.quote(`${symbol}.NS`); const quote = { price: value.regularMarketPrice, currency: value.currency, timestamp: value.regularMarketTime }; setCachedMarketResponse(key, quote, 30000); return quote })().catch(() => null),
+      (async () => { const key = `portfolio-quote:${symbol}`; const cached = getCachedMarketResponse(key); if (cached) return cached; const value = await loadMarketQuote(`${symbol}.NS`); const quote = { price: value.regularMarketPrice, currency: value.currency, timestamp: value.regularMarketTime }; setCachedMarketResponse(key, quote, 30000); return quote })().catch(() => null),
       resolveCompanyMetadata(symbol),
     ])
     return [symbol, quote, metadata]
@@ -1270,7 +1272,7 @@ app.get('/api/portfolio/:portfolioId/behavior', async (req, res) => {
     const quoteEntries = await Promise.all(activeHoldings.map(async (holding) => {
       const symbol = String(holding.symbol || '').toUpperCase()
       try {
-        const quote = await yahooFinance.quote(`${normalizeNseSymbol(symbol)}.NS`)
+        const quote = await loadMarketQuote(`${normalizeNseSymbol(symbol)}.NS`)
         return [symbol, { price: quote?.regularMarketPrice, currency: quote?.currency || holding.currency, timestamp: quote?.regularMarketTime || null }]
       } catch {
         const cached = getCachedMarketResponse(`quote:${symbol}.NS`)
@@ -1347,7 +1349,7 @@ async function loadAuthorizedPortfolioReport(req, portfolioId) {
   if (transactionsError) throw transactionsError
   const quoteEntries = await Promise.all((holdings || []).filter((holding) => Number(holding.quantity) > 0).map(async (holding) => {
     try {
-      const quote = await yahooFinance.quote(`${String(holding.symbol).toUpperCase()}.NS`)
+      const quote = await loadMarketQuote(`${String(holding.symbol).toUpperCase()}.NS`)
       return [holding.symbol, { price: quote?.regularMarketPrice, currency: quote?.currency, timestamp: quote?.regularMarketTime || null }]
     } catch { return [holding.symbol, null] }
   }))
@@ -1430,7 +1432,7 @@ async function loadPlannerData(client, userId) {
     const active = (holdings || []).filter((holding) => Number(holding.quantity) > 0)
     const quotes = await Promise.all(active.map(async (holding) => {
       try {
-        const quote = await yahooFinance.quote(`${String(holding.symbol).toUpperCase()}.NS`)
+        const quote = await loadMarketQuote(`${String(holding.symbol).toUpperCase()}.NS`)
         const value = Number(holding.quantity) * Number(quote?.regularMarketPrice)
         return Number.isFinite(value) && value >= 0 && String(quote?.currency || portfolio.base_currency || 'INR').toUpperCase() === String(portfolio.base_currency || 'INR').toUpperCase() ? value : null
       } catch { return null }
@@ -1732,7 +1734,7 @@ app.post('/api/ripple/simulate', async (req, res) => {
       loadCachedRippleMetadata(symbols),
       ...symbols.map(async (symbol) => {
         try {
-          const quote = await yahooFinance.quote(`${normalizeNseSymbol(symbol)}.NS`)
+          const quote = await loadMarketQuote(`${normalizeNseSymbol(symbol)}.NS`)
           return [symbol, { price: quote?.regularMarketPrice, currency: quote?.currency || 'INR', timestamp: quote?.regularMarketTime || null }]
         } catch {
           return [symbol, null]
@@ -1801,7 +1803,7 @@ app.get('/api/stock/:symbol', async (req, res) => {
     if (cached) {
       return res.json(cached)
     }
-    const data = await yahooFinance.quote(yahooSymbol)
+    const data = await loadMarketQuote(yahooSymbol)
 
     if (!data || !Number.isFinite(data.regularMarketPrice)) {
       return res.status(404).json({ message: 'Stock not found.' })
