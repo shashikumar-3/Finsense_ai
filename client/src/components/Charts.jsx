@@ -20,30 +20,55 @@ import {
 } from 'recharts'
 
 const tooltipStyle = {
-  background: 'rgba(8, 15, 35, 0.92)',
-  border: '1px solid rgba(148, 163, 184, 0.16)',
-  borderRadius: '16px',
-  color: '#e2e8f0',
+  backgroundColor: 'var(--chart-tooltip-bg)',
+  border: '1px solid var(--chart-tooltip-border)',
+  borderRadius: '8px',
+  color: 'var(--chart-tooltip-text)',
+  fontSize: '12px',
+  boxShadow: '0 8px 24px rgba(0, 0, 0, 0.24)',
+}
+
+const axisTickStyle = {
+  fill: 'var(--chart-tick)',
+  fontSize: 11,
+  fontFamily: '"IBM Plex Mono", ui-monospace, monospace',
 }
 
 export function TrendChart({ data }) {
   return (
-    <div className="chart-wrapper h-80">
+    <div className="chart-wrapper h-[300px]">
       <ResponsiveContainer width="100%" height="100%">
-        <AreaChart data={data}>
+        <LineChart data={data} margin={{ top: 10, right: 16, left: 2, bottom: 4 }}>
           <defs>
             <linearGradient id="wealthFill" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="5%" stopColor="#5eead4" stopOpacity={0.35} />
-              <stop offset="95%" stopColor="#5eead4" stopOpacity={0} />
+              <stop offset="5%" stopColor="#2fb87e" stopOpacity={0.22} />
+              <stop offset="95%" stopColor="#2fb87e" stopOpacity={0} />
             </linearGradient>
           </defs>
-          <CartesianGrid strokeDasharray="3 3" />
-          <XAxis dataKey="month" tick={{ fill: '#94a3b8', fontSize: 12 }} axisLine={false} tickLine={false} />
-          <YAxis tick={{ fill: '#94a3b8', fontSize: 12 }} axisLine={false} tickLine={false} />
+          <CartesianGrid vertical={false} stroke="var(--chart-grid)" strokeDasharray="3 3" />
+          <XAxis dataKey="month" tick={axisTickStyle} axisLine={false} tickLine={false} />
+          <YAxis domain={[0, 100]} tick={axisTickStyle} axisLine={false} tickLine={false} />
           <Tooltip contentStyle={tooltipStyle} />
-          <Area type="monotone" dataKey="wealth" stroke="#5eead4" fill="url(#wealthFill)" strokeWidth={3} />
-          <Line type="monotone" dataKey="confidence" stroke="#60a5fa" strokeWidth={2} dot={false} />
-        </AreaChart>
+          <Line
+            type="monotone"
+            dataKey="wealth"
+            name="Hype score"
+            stroke="#2fb87e"
+            fill="#2fb87e"
+            strokeWidth={2}
+            activeDot={{ r: 4, fill: '#2fb87e', strokeWidth: 0 }}
+          />
+          <Line
+            type="monotone"
+            dataKey="confidence"
+            name="RSI"
+            stroke="#85858b"
+            fill="#85858b"
+            strokeWidth={1.75}
+            dot={false}
+            activeDot={{ r: 3.5, fill: '#ededed', strokeWidth: 0 }}
+          />
+        </LineChart>
       </ResponsiveContainer>
     </div>
   )
@@ -51,16 +76,17 @@ export function TrendChart({ data }) {
 
 export function AllocationChart({ data }) {
   return (
-    <div className="chart-wrapper h-72">
+    <div className="chart-wrapper h-60">
       <ResponsiveContainer width="100%" height="100%">
         <PieChart>
           <Pie
             data={data}
-            innerRadius={70}
-            outerRadius={96}
-            paddingAngle={4}
+            innerRadius={64}
+            outerRadius={88}
+            paddingAngle={2}
             dataKey="value"
-            stroke="transparent"
+            stroke="var(--surface-card)"
+            strokeWidth={2}
           >
             {data.map((entry) => (
               <Cell key={entry.name} fill={entry.color} />
@@ -75,12 +101,18 @@ export function AllocationChart({ data }) {
 
 export function ScoreRadar({ data }) {
   return (
-    <div className="chart-wrapper h-80">
+    <div className="chart-wrapper h-72">
       <ResponsiveContainer width="100%" height="100%">
         <RadarChart data={data}>
-          <PolarGrid stroke="rgba(148, 163, 184, 0.18)" />
-          <PolarAngleAxis dataKey="metric" tick={{ fill: '#cbd5e1', fontSize: 12 }} />
-          <Radar dataKey="value" stroke="#5eead4" fill="#5eead4" fillOpacity={0.28} />
+          <PolarGrid stroke="var(--chart-grid)" />
+          <PolarAngleAxis dataKey="metric" tick={axisTickStyle} />
+          <Radar
+            dataKey="value"
+            stroke="#2fb87e"
+            strokeWidth={2}
+            fill="#2fb87e"
+            fillOpacity={0.18}
+          />
           <Tooltip contentStyle={tooltipStyle} />
         </RadarChart>
       </ResponsiveContainer>
@@ -90,15 +122,15 @@ export function ScoreRadar({ data }) {
 
 export function FutureChart({ data }) {
   return (
-    <div className="chart-wrapper h-80">
+    <div className="chart-wrapper h-72">
       <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={data} barGap={10}>
-          <CartesianGrid strokeDasharray="3 3" />
-          <XAxis dataKey="year" tick={{ fill: '#94a3b8', fontSize: 12 }} axisLine={false} tickLine={false} />
-          <YAxis tick={{ fill: '#94a3b8', fontSize: 12 }} axisLine={false} tickLine={false} />
+        <BarChart data={data} barGap={6}>
+          <CartesianGrid vertical={false} stroke="var(--chart-grid)" strokeDasharray="3 3" />
+          <XAxis dataKey="year" tick={axisTickStyle} axisLine={false} tickLine={false} />
+          <YAxis tick={axisTickStyle} axisLine={false} tickLine={false} />
           <Tooltip contentStyle={tooltipStyle} />
-          <Bar dataKey="baseline" radius={[8, 8, 0, 0]} fill="#334155" />
-          <Bar dataKey="optimized" radius={[8, 8, 0, 0]} fill="#60a5fa" />
+          <Bar dataKey="baseline" radius={[4, 4, 0, 0]} fill="#52525b" />
+          <Bar dataKey="optimized" radius={[4, 4, 0, 0]} fill="#2fb87e" />
         </BarChart>
       </ResponsiveContainer>
     </div>
@@ -109,13 +141,26 @@ export function ConfidenceChart({ data }) {
   return (
     <div className="chart-wrapper h-72">
       <ResponsiveContainer width="100%" height="100%">
-        <LineChart data={data}>
-          <CartesianGrid strokeDasharray="3 3" />
-          <XAxis dataKey="month" tick={{ fill: '#94a3b8', fontSize: 12 }} axisLine={false} tickLine={false} />
-          <YAxis tick={{ fill: '#94a3b8', fontSize: 12 }} axisLine={false} tickLine={false} />
+        <LineChart data={data} margin={{ top: 8, right: 12, left: -12, bottom: 4 }}>
+          <CartesianGrid vertical={false} stroke="var(--chart-grid)" strokeDasharray="3 3" />
+          <XAxis dataKey="month" tick={axisTickStyle} axisLine={false} tickLine={false} />
+          <YAxis tick={axisTickStyle} axisLine={false} tickLine={false} />
           <Tooltip contentStyle={tooltipStyle} />
-          <Line type="monotone" dataKey="confidence" stroke="#fbbf24" strokeWidth={3} dot={{ r: 4, fill: '#fbbf24' }} />
-          <Line type="monotone" dataKey="risk" stroke="#fb7185" strokeWidth={2} dot={false} />
+          <Line
+            type="monotone"
+            dataKey="confidence"
+            stroke="#2fb87e"
+            strokeWidth={2}
+            dot={{ r: 3, fill: '#2fb87e', strokeWidth: 0 }}
+            activeDot={{ r: 4.5, fill: '#2fb87e', strokeWidth: 0 }}
+          />
+          <Line
+            type="monotone"
+            dataKey="risk"
+            stroke="#d96267"
+            strokeWidth={1.75}
+            dot={false}
+          />
         </LineChart>
       </ResponsiveContainer>
     </div>

@@ -5,7 +5,7 @@ import SectionCard from '../components/SectionCard'
 import { useAuth } from '../context/AuthContext'
 import { supabase } from '../lib/supabase'
 import { fetchNseStocks, fetchStock, fetchStockChart } from '../api/stocksApi'
-import { fetchStockIntelligence } from '../api/intelligenceApi'
+import { fetchCompanyMetadata } from '../api/companyMetadataApi'
 import { fetchPortfolioInsights } from '../api/portfolioInsightsApi'
 import { fetchPortfolioAccounting, savePortfolioTransaction } from '../api/portfolioApi'
 import { calculatePortfolioSummary } from '../lib/portfolioCalculations'
@@ -48,7 +48,7 @@ function cleanError(error, fallback) {
   return message || fallback
 }
 
-const allocationColors = ['#5eead4', '#60a5fa', '#fbbf24', '#fb7185', '#a78bfa', '#f97316']
+const allocationColors = ['#2fb87e', '#5c88b5', '#d49a3a', '#d96267', '#71717a', '#6b8e78']
 
 function formatMoney(value, currency = 'INR', { dash = '—' } = {}) {
   if (!Number.isFinite(value)) return dash
@@ -64,7 +64,7 @@ function formatPercent(value, { dash = '—' } = {}) {
 }
 
 function pnlClass(value) {
-  return value === null || !Number.isFinite(value) ? 'text-slate-400' : value >= 0 ? 'text-aqua' : 'text-rose-300'
+  return value === null || !Number.isFinite(value) ? 'text-muted' : value >= 0 ? 'text-positive' : 'text-negative'
 }
 
 function PortfolioPage() {
@@ -98,7 +98,6 @@ function PortfolioPage() {
   const [symbolSuggestions, setSymbolSuggestions] = useState([])
   const [symbolSearchLoading, setSymbolSearchLoading] = useState(false)
   const [symbolSearchError, setSymbolSearchError] = useState('')
-  const [symbolFieldFocused, setSymbolFieldFocused] = useState(false)
   const ledgerRequestRef = useRef(0)
   const quoteRequestRef = useRef(0)
   const metadataCacheRef = useRef({})
@@ -303,7 +302,7 @@ function PortfolioPage() {
   const loadSectorMetadata = useCallback(async () => {
     const requestId = ++metadataRequestRef.current
     const portfolioId = selectedId
-    const symbols = [...new Set(holdings.filter((holding) => Number(holding.quantity) > 0).map((holding) => holding.symbol))]
+    const symbols = [...new Set(holdings.filter((holding) => Number(holding.quantity) > 0).map((holding) => String(holding.symbol || '').trim().toUpperCase().replace(/^NSE:/, '').replace(/\.NS$/, '')))]
     if (!symbols.length) {
       setMetadataBySymbol({})
       setMetadataLoading(false)
@@ -311,25 +310,14 @@ function PortfolioPage() {
     }
 
     setMetadataLoading(true)
-    const missingSymbols = symbols.filter((symbol) => !metadataCacheRef.current[symbol])
+    const missingSymbols = symbols.filter((symbol) => {
+      const metadata = metadataCacheRef.current[symbol]
+      const timestamp = Date.parse(metadata?.updatedAt || '')
+      return !metadata?.sector || metadata.sector === 'Unknown' || !Number.isFinite(timestamp) || Date.now() - timestamp > 30 * 60 * 1000
+    })
     if (missingSymbols.length) {
       const results = await Promise.allSettled(missingSymbols.map(async (symbol) => {
-        const normalized = String(symbol || '').replace(/\.NS$/i, '').toUpperCase()
-        let payload
-        try {
-          payload = await fetchStockIntelligence(normalized, { includeNews: false, cachedOnly: true })
-        } catch (cachedError) {
-          payload = await fetchStockIntelligence(normalized, { includeNews: false, cachedOnly: false })
-        }
-        let document = payload?.document || {}
-        let market = document.market || {}
-        if (!market.sector && !market.industry) {
-          const freshPayload = await fetchStockIntelligence(normalized, { includeNews: false, cachedOnly: false })
-          document = freshPayload?.document || {}
-          market = document.market || {}
-        }
-        if (!market.sector && !market.industry && !document.company_name) return [normalized, { sector: 'Unknown', updatedAt: document.updated_at || null }]
-        return [normalized, { companyName: document.company_name || '', sector: market.sector || 'Unknown', updatedAt: document.refresh_metadata?.market_updated_at || document.updated_at || null }]
+        return [symbol, await fetchCompanyMetadata(symbol)]
       }))
       results.forEach((result, index) => {
         if (result.status !== 'fulfilled') return
@@ -340,7 +328,7 @@ function PortfolioPage() {
 
     if (requestId !== metadataRequestRef.current || portfolioId !== selectedId) return
     const nextMetadata = {}
-    symbols.forEach((symbol) => { nextMetadata[symbol] = metadataCacheRef.current[symbol] || { sector: 'Unknown' } })
+    symbols.forEach((symbol) => { nextMetadata[symbol] = metadataCacheRef.current[symbol] || { sector: null, status: 'temporarily_unavailable' } })
     setMetadataBySymbol(nextMetadata)
     setMetadataLoading(false)
   }, [holdings, selectedId])
@@ -508,102 +496,576 @@ function PortfolioPage() {
   }
 
   return (
-    <div>
-      {showTransactionForm && transaction.symbol.trim() && (symbolSearchLoading || symbolSearchError || symbolSuggestions.length) ? <div className="fixed inset-x-4 top-24 z-[80] mx-auto max-w-2xl rounded-2xl border border-white/15 bg-[#0b211b] p-2 shadow-2xl">{symbolSearchLoading ? <p className="px-3 py-2 text-xs text-slate-400">Searching NSE stocks…</p> : symbolSearchError ? <p className="px-3 py-2 text-xs text-rose-200">{symbolSearchError}</p> : symbolSuggestions.map((item) => <button type="button" key={item.symbol} className="block w-full rounded-xl px-3 py-2 text-left hover:bg-white/10" onClick={() => { setTransaction({ ...transaction, symbol: item.symbol, exchange: 'NSE' }); setSymbolSuggestions([]) }}><span className="font-semibold text-white">{item.symbol}</span><span className="ml-2 text-xs text-slate-400">{item.name}</span></button>)}</div> : null}
+    <div className="space-y-6">
+      {showTransactionForm && transaction.symbol.trim() && (symbolSearchLoading || symbolSearchError || symbolSuggestions.length) ? (
+        <div className="fixed inset-x-4 top-24 z-[80] mx-auto max-w-2xl rounded-[10px] border border-hairline bg-card p-1.5 shadow-popover">
+          {symbolSearchLoading ? (
+            <p className="px-3 py-2 text-[12px] text-muted">Searching NSE stocks…</p>
+          ) : symbolSearchError ? (
+            <p className="px-3 py-2 text-[12px] text-negative">{symbolSearchError}</p>
+          ) : (
+            symbolSuggestions.map((item) => (
+              <button
+                type="button"
+                key={item.symbol}
+                className="flex w-full items-center justify-between rounded-[6px] px-3 py-2 text-left text-[13px] transition-colors hover:bg-raised"
+                onClick={() => { setTransaction({ ...transaction, symbol: item.symbol, exchange: 'NSE' }); setSymbolSuggestions([]) }}
+              >
+                <span className="font-mono font-medium text-primary">{item.symbol}</span>
+                <span className="text-[12px] text-muted">{item.name}</span>
+              </button>
+            ))
+          )}
+        </div>
+      ) : null}
+
       <PageHeader
         eyebrow="Portfolio"
         title="Track the decisions behind your wealth"
         description="Record buys and sells once. FinSense calculates holdings and gains from the server-side FIFO transaction ledger."
         actions={
           <>
-            <button className="btn-secondary" onClick={() => void loadLedger()} disabled={!selectedId || loading || quoteLoading}>
-              <span className="inline-flex items-center gap-2"><RefreshCw className="h-4 w-4" /> Refresh</span>
+            <button className="btn-secondary inline-flex items-center gap-2" onClick={() => void loadLedger()} disabled={!selectedId || loading || quoteLoading}>
+              <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.5} />
+              Refresh
             </button>
-            <button className="btn-primary" onClick={() => setShowPortfolioForm(true)}>
-              <span className="inline-flex items-center gap-2"><Plus className="h-4 w-4" /> Create Portfolio</span>
+            <button className="btn-primary inline-flex items-center gap-2" onClick={() => setShowPortfolioForm(true)}>
+              <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
+              Create Portfolio
             </button>
           </>
         }
       />
 
-      {error ? <div className="mb-5 rounded-2xl border border-rose-400/30 bg-rose-400/10 px-4 py-3 text-sm text-rose-200">{error}</div> : null}
-      {notice ? <div className="mb-5 rounded-2xl border border-aqua/20 bg-aqua/10 px-4 py-3 text-sm text-aqua">{notice}</div> : null}
+      {error ? <div role="alert" className="rounded-[10px] border border-negative/25 bg-negative/10 px-4 py-3 text-[13px] text-negative">{error}</div> : null}
+      {notice ? <div role="status" className="rounded-[10px] border border-positive/25 bg-positive/10 px-4 py-3 text-[13px] text-positive">{notice}</div> : null}
 
       {selectedId ? (
         <>
-          <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
             {[
-              ['Market value', summary.marketValue === null ? 'Unavailable' : formatMoney(summary.marketValue, selectedPortfolio?.base_currency), 'Live valuation'],
-              ['Invested cost basis', summary.investedCostBasis === null ? 'Unavailable' : formatMoney(summary.investedCostBasis, selectedPortfolio?.base_currency), 'Remaining positions'],
-              ['Unrealized P&L', summary.unrealizedPnl === null ? 'Unavailable' : formatMoney(summary.unrealizedPnl, selectedPortfolio?.base_currency), formatPercent(summary.unrealizedReturnPercentage)],
-              ['Realized P&L', formatMoney(summary.realizedPnl, selectedPortfolio?.base_currency), 'Database ledger'],
-              ['Overall P&L', summary.overallPnl === null ? 'Unavailable' : formatMoney(summary.overallPnl, selectedPortfolio?.base_currency), 'Realized + unrealized'],
-            ].map(([label, value, detail]) => <div key={label} className="glass-panel rounded-3xl p-5"><p className="text-sm text-slate-400">{label}</p><p className={`mt-3 text-2xl font-semibold ${label.includes('P&L') ? pnlClass(label === 'Realized P&L' ? summary.realizedPnl : label === 'Unrealized P&L' ? summary.unrealizedPnl : summary.overallPnl) : 'text-white'}`}>{value}</p><p className="mt-2 text-xs text-slate-500">{detail}</p></div>)}
+              ['Market value', summary.marketValue === null ? 'Unavailable' : formatMoney(summary.marketValue, selectedPortfolio?.base_currency), 'Live valuation', null],
+              ['Invested cost basis', summary.investedCostBasis === null ? 'Unavailable' : formatMoney(summary.investedCostBasis, selectedPortfolio?.base_currency), 'Remaining positions', null],
+              ['Unrealized P&L', summary.unrealizedPnl === null ? 'Unavailable' : formatMoney(summary.unrealizedPnl, selectedPortfolio?.base_currency), formatPercent(summary.unrealizedReturnPercentage), summary.unrealizedPnl],
+              ['Realized P&L', formatMoney(summary.realizedPnl, selectedPortfolio?.base_currency), 'Database ledger', summary.realizedPnl],
+              ['Overall P&L', summary.overallPnl === null ? 'Unavailable' : formatMoney(summary.overallPnl, selectedPortfolio?.base_currency), 'Realized + unrealized', summary.overallPnl],
+            ].map(([label, value, detail, pnlVal]) => (
+              <div key={label} className="glass-panel p-4">
+                <p className="text-[12px] text-secondary">{label}</p>
+                <p className={`mt-2 font-mono text-[20px] font-medium leading-tight tabular-nums ${label.includes('P&L') ? pnlClass(pnlVal) : 'text-primary'}`}>
+                  {value}
+                </p>
+                <p className="mt-1.5 font-mono text-[11px] text-muted tabular-nums">{detail}</p>
+              </div>
+            ))}
           </div>
 
-          {!summary.allActiveQuotesAvailable && summary.activeHoldings > 0 ? <div className="mb-6 flex items-start gap-3 rounded-2xl border border-gold/25 bg-gold/10 px-4 py-3 text-sm text-gold"><Clock3 className="mt-0.5 h-4 w-4 shrink-0" /><span>{quoteLoading ? 'Refreshing current NSE prices…' : 'Some current prices are missing or stale. Valuation totals are withheld; transaction-derived metrics remain available.'}</span></div> : null}
-          {!summary.safelyComparable && summary.activeHoldings > 0 ? <div className="mb-6 flex items-start gap-3 rounded-2xl border border-rose-400/25 bg-rose-400/10 px-4 py-3 text-sm text-rose-200"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /><span>Holdings use currencies that cannot be safely combined with this portfolio’s {selectedPortfolio?.base_currency} base currency. Totals are unavailable until currency conversion is supported.</span></div> : null}
+          {!summary.allActiveQuotesAvailable && summary.activeHoldings > 0 ? (
+            <div className="flex items-start gap-2.5 rounded-[10px] border border-warning/25 bg-warning/10 px-4 py-3 text-[13px] text-warning">
+              <Clock3 className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.5} />
+              <span>{quoteLoading ? 'Refreshing current NSE prices…' : 'Some current prices are missing or stale. Valuation totals are withheld; transaction-derived metrics remain available.'}</span>
+            </div>
+          ) : null}
 
-          <div className="mb-6 grid gap-6 xl:grid-cols-[minmax(0,1.6fr)_minmax(280px,0.8fr)]">
-            <SectionCard title="Portfolio dashboard" subtitle={`${summary.activeHoldings} active holding${summary.activeHoldings === 1 ? '' : 's'} · Current value uses the latest available market quote.`}>
-              {summary.rows.length === 0 ? <div className="rounded-2xl border border-dashed border-white/15 p-8 text-center"><Wallet className="mx-auto h-8 w-8 text-aqua" /><p className="mt-3 text-sm text-slate-300">No holdings yet. Add a BUY transaction to start tracking live P&L.</p></div> : <div className="overflow-x-auto"><table className="w-full min-w-[900px] text-left text-sm"><thead className="text-xs uppercase tracking-wider text-slate-500"><tr><th className="pb-3">Holding</th><th className="pb-3">Qty</th><th className="pb-3">Avg cost</th><th className="pb-3">Current price</th><th className="pb-3">Market value</th><th className="pb-3">Unrealized</th><th className="pb-3">Realized</th><th className="pb-3">Return</th></tr></thead><tbody>{summary.rows.map((row) => <tr key={row.id} className="border-t border-white/10"><td className="py-4 font-semibold text-white">{row.symbol}<span className="ml-2 text-xs text-slate-500">{row.exchange}</span>{row.quantity === 0 ? <span className="ml-2 rounded-full bg-white/10 px-2 py-1 text-[10px] text-slate-400">Closed</span> : null}</td><td className="py-4 text-slate-300">{row.quantity === null ? '—' : row.quantity.toLocaleString('en-IN')}</td><td className="py-4 text-slate-300">{formatMoney(row.averageCost, row.currency)}</td><td className="py-4 text-slate-300">{row.currentPrice === null ? <span title={quoteErrors[row.symbol] || 'Quote missing or stale'}>—</span> : formatMoney(row.currentPrice, row.currency)}</td><td className="py-4 text-slate-300">{formatMoney(row.marketValue, row.currency)}</td><td className={`py-4 font-medium ${pnlClass(row.unrealizedPnl)}`}>{formatMoney(row.unrealizedPnl, row.currency)}</td><td className={`py-4 font-medium ${pnlClass(row.realizedPnl)}`}>{formatMoney(row.realizedPnl, row.currency)}</td><td className={`py-4 font-medium ${pnlClass(row.returnPercentage)}`}>{formatPercent(row.returnPercentage)}</td></tr>)}</tbody></table></div>}
+          {!summary.safelyComparable && summary.activeHoldings > 0 ? (
+            <div className="flex items-start gap-2.5 rounded-[10px] border border-negative/25 bg-negative/10 px-4 py-3 text-[13px] text-negative">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.5} />
+              <span>Holdings use currencies that cannot be safely combined with this portfolio’s {selectedPortfolio?.base_currency} base currency. Totals are unavailable until currency conversion is supported.</span>
+            </div>
+          ) : null}
+
+          <div className="grid gap-6 xl:grid-cols-[minmax(0,1.6fr)_minmax(280px,0.8fr)]">
+            <SectionCard title="Portfolio dashboard" subtitle={`${summary.activeHoldings} active holding${summary.activeHoldings === 1 ? '' : 's'} · Current value uses the latest available market quote`}>
+              {summary.rows.length === 0 ? (
+                <div className="rounded-[10px] border border-dashed border-hairline p-8 text-center">
+                  <Wallet className="mx-auto h-6 w-6 text-muted" strokeWidth={1.5} />
+                  <p className="mt-2.5 text-[13px] text-secondary">No holdings yet. Add a BUY transaction to start tracking live P&amp;L.</p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[820px] text-left text-[13px]">
+                    <thead className="border-b border-hairline text-[12px] font-medium text-muted">
+                      <tr>
+                        <th className="pb-2.5">Holding</th>
+                        <th className="pb-2.5 text-right">Qty</th>
+                        <th className="pb-2.5 text-right">Avg cost</th>
+                        <th className="pb-2.5 text-right">Current price</th>
+                        <th className="pb-2.5 text-right">Market value</th>
+                        <th className="pb-2.5 text-right">Unrealized</th>
+                        <th className="pb-2.5 text-right">Realized</th>
+                        <th className="pb-2.5 text-right">Return</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-hairline">
+                      {summary.rows.map((row) => (
+                        <tr key={row.id} className="transition-colors hover:bg-raised/40">
+                          <td className="py-3 font-mono font-medium text-primary">
+                            {row.symbol}
+                            <span className="ml-1.5 text-[11px] font-normal text-muted">{row.exchange}</span>
+                            {row.quantity === 0 ? <span className="ml-2 ticker-chip text-[10px]">Closed</span> : null}
+                          </td>
+                          <td className="py-3 text-right font-mono text-secondary">{row.quantity === null ? '—' : row.quantity.toLocaleString('en-IN')}</td>
+                          <td className="py-3 text-right font-mono text-secondary">{formatMoney(row.averageCost, row.currency)}</td>
+                          <td className="py-3 text-right font-mono text-secondary">
+                            {row.currentPrice === null ? <span title={quoteErrors[row.symbol] || 'Quote missing or stale'}>—</span> : formatMoney(row.currentPrice, row.currency)}
+                          </td>
+                          <td className="py-3 text-right font-mono text-primary">{formatMoney(row.marketValue, row.currency)}</td>
+                          <td className={`py-3 text-right font-mono font-medium ${pnlClass(row.unrealizedPnl)}`}>{formatMoney(row.unrealizedPnl, row.currency)}</td>
+                          <td className={`py-3 text-right font-mono font-medium ${pnlClass(row.realizedPnl)}`}>{formatMoney(row.realizedPnl, row.currency)}</td>
+                          <td className={`py-3 text-right font-mono font-medium ${pnlClass(row.returnPercentage)}`}>{formatPercent(row.returnPercentage)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </SectionCard>
-            <SectionCard title="Stock allocation" subtitle="Each position’s share of the complete valued portfolio.">
-              {portfolioAnalysis.available ? <><AllocationChart data={allocationData} /><div className="space-y-2">{portfolioAnalysis.stockAllocations.map((item, index) => <div key={item.symbol} className="flex items-center justify-between gap-3 text-sm"><span className="flex min-w-0 items-center gap-2 text-slate-300"><span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: allocationColors[index % allocationColors.length] }} /><span className="truncate">{item.symbol} <span className="text-xs text-slate-500">{item.companyName}</span></span></span><span className="shrink-0 font-medium text-white">{item.percentage.toFixed(2)}%</span></div>)}</div></> : <div className="flex h-72 items-center justify-center text-center text-sm text-slate-400">{portfolioAnalysis.reason || 'Allocation appears after compatible, current quotes are available.'}</div>}
+
+            <SectionCard title="Stock allocation" subtitle="Share of the complete valued portfolio">
+              {portfolioAnalysis.available ? (
+                <>
+                  <AllocationChart data={allocationData} />
+                  <div className="mt-2 space-y-2">
+                    {portfolioAnalysis.stockAllocations.map((item, index) => (
+                      <div key={item.symbol} className="flex items-center justify-between gap-3 text-[13px]">
+                        <span className="flex min-w-0 items-center gap-2 text-secondary">
+                          <span className="status-dot" style={{ backgroundColor: allocationColors[index % allocationColors.length] }} />
+                          <span className="truncate font-mono text-primary">{item.symbol}</span>
+                        </span>
+                        <span className="shrink-0 font-mono text-primary tabular-nums">{item.percentage.toFixed(2)}%</span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <div className="flex h-60 items-center justify-center text-center text-[13px] text-muted">
+                  {portfolioAnalysis.reason || 'Allocation appears after compatible, current quotes are available.'}
+                </div>
+              )}
             </SectionCard>
           </div>
 
-          <div className="mb-6 grid gap-6 xl:grid-cols-[minmax(0,1.1fr)_minmax(280px,0.9fr)]">
-            <SectionCard title="Sector allocation" subtitle="Sectors come from cached stock intelligence metadata; no ticker-based inference is used.">
-              {metadataLoading ? <div className="animate-pulse rounded-2xl border border-white/10 bg-white/[0.03] p-6 text-sm text-slate-300">Loading sector metadata…</div> : !portfolioAnalysis.available ? <div className="rounded-2xl border border-dashed border-white/15 p-6 text-sm text-slate-400">{portfolioAnalysis.reason || 'Sector allocation requires a complete compatible valuation.'}</div> : <><AllocationChart data={sectorAllocationData} /><div className="space-y-2">{portfolioAnalysis.sectorAllocations.map((item) => <div key={item.name} className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 text-sm"><span className="text-slate-300">{item.name}{item.name === 'Unknown' ? <span className="ml-2 text-xs text-gold">classification unavailable</span> : null}</span><span className="font-medium text-white">{formatMoney(item.marketValue, selectedPortfolio?.base_currency)} · {item.percentage.toFixed(2)}%</span></div>)}</div>{!portfolioAnalysis.sectorCoverage.complete ? <p className="mt-4 text-xs leading-5 text-slate-500">Sector analysis is incomplete because {portfolioAnalysis.sectorCoverage.total - portfolioAnalysis.sectorCoverage.known} active holding{portfolioAnalysis.sectorCoverage.total - portfolioAnalysis.sectorCoverage.known === 1 ? '' : 's'} lack usable sector metadata and are grouped as Unknown.</p> : null}</>}
+          <div className="grid gap-6 xl:grid-cols-[minmax(0,1.15fr)_minmax(280px,0.85fr)]">
+            <SectionCard title="Sector allocation" subtitle="Sectors come from cached stock intelligence metadata">
+              {metadataLoading ? (
+                <div className="rounded-[8px] border border-hairline bg-sidebar p-6 text-[13px] text-muted">Loading sector metadata…</div>
+              ) : !portfolioAnalysis.available ? (
+                <div className="rounded-[8px] border border-dashed border-hairline p-6 text-[13px] text-muted">
+                  {portfolioAnalysis.reason || 'Sector allocation requires a complete compatible valuation.'}
+                </div>
+              ) : (
+                <>
+                  <AllocationChart data={sectorAllocationData} />
+                  <div className="mt-2 divide-y divide-hairline rounded-[8px] border border-hairline bg-sidebar">
+                    {portfolioAnalysis.sectorAllocations.map((item) => (
+                      <div key={item.name} className="flex items-center justify-between gap-3 px-4 py-2.5 text-[13px]">
+                        <span className="text-secondary">
+                          {item.name}
+                          {item.name === 'Unknown' ? <span className="ml-2 text-[11px] text-warning">confirmed unavailable</span> : item.name === 'Metadata unavailable' ? <span className="ml-2 text-[11px] text-warning">lookup pending or failed</span> : null}
+                        </span>
+                        <span className="font-mono text-primary tabular-nums">
+                          {formatMoney(item.marketValue, selectedPortfolio?.base_currency)} · {item.percentage.toFixed(2)}%
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  {!portfolioAnalysis.sectorCoverage.complete ? (
+                    <p className="mt-3 text-[12px] leading-5 text-muted">
+                      {portfolioAnalysis.sectorCoverage.total - portfolioAnalysis.sectorCoverage.known} active holding{portfolioAnalysis.sectorCoverage.total - portfolioAnalysis.sectorCoverage.known === 1 ? '' : 's'} lack a confirmed sector classification. Confirmed unknowns and temporary lookup failures are shown separately.
+                    </p>
+                  ) : null}
+                </>
+              )}
             </SectionCard>
 
-            <SectionCard title="Diversification indicators" subtitle="Descriptive concentration measures, not a comprehensive risk assessment.">
-              {!portfolioAnalysis.available ? <p className="text-sm text-slate-400">{portfolioAnalysis.reason || 'Indicators appear after a complete compatible valuation.'}</p> : <div className="space-y-3"><div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4"><p className="text-xs uppercase tracking-[0.16em] text-slate-500">Active holdings</p><p className="mt-2 text-2xl font-semibold text-white">{portfolioAnalysis.activeHoldings}</p></div><div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4"><p className="text-xs uppercase tracking-[0.16em] text-slate-500">Largest stock</p><p className="mt-2 font-semibold text-white">{portfolioAnalysis.largestStock?.symbol || '—'} <span className="text-aqua">{portfolioAnalysis.largestStock ? `${portfolioAnalysis.largestStock.percentage.toFixed(2)}%` : ''}</span></p></div><div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4"><p className="text-xs uppercase tracking-[0.16em] text-slate-500">Largest sector</p><p className="mt-2 font-semibold text-white">{portfolioAnalysis.largestSector?.name || '—'} <span className="text-aqua">{portfolioAnalysis.largestSector ? `${portfolioAnalysis.largestSector.percentage.toFixed(2)}%` : ''}</span></p></div><div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4"><p className="text-xs uppercase tracking-[0.16em] text-slate-500">Stock HHI</p><p className="mt-2 font-semibold text-white">{portfolioAnalysis.hhi.toFixed(0)}</p><p className="mt-1 text-xs text-slate-500">Sum of squared stock allocation percentages on a 0–10,000 scale.</p></div></div>}
+            <SectionCard title="Diversification indicators" subtitle="Descriptive concentration measures">
+              {!portfolioAnalysis.available ? (
+                <p className="text-[13px] text-muted">{portfolioAnalysis.reason || 'Indicators appear after a complete compatible valuation.'}</p>
+              ) : (
+                <div className="divide-y divide-hairline rounded-[10px] border border-hairline bg-sidebar">
+                  <div className="flex items-center justify-between px-4 py-3.5">
+                    <span className="text-[13px] text-secondary">Active holdings</span>
+                    <span className="font-mono text-[18px] font-medium text-primary tabular-nums">{portfolioAnalysis.activeHoldings}</span>
+                  </div>
+                  <div className="flex items-center justify-between px-4 py-3.5">
+                    <span className="text-[13px] text-secondary">Largest stock</span>
+                    <span className="font-mono text-[14px] font-medium text-primary tabular-nums">
+                      {portfolioAnalysis.largestStock?.symbol || '—'}{' '}
+                      <span className="text-accent">{portfolioAnalysis.largestStock ? `${portfolioAnalysis.largestStock.percentage.toFixed(2)}%` : ''}</span>
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between px-4 py-3.5">
+                    <span className="text-[13px] text-secondary">Largest sector</span>
+                    <span className="font-mono text-[14px] font-medium text-primary tabular-nums">
+                      {portfolioAnalysis.largestSector?.name || '—'}{' '}
+                      <span className="text-accent">{portfolioAnalysis.largestSector ? `${portfolioAnalysis.largestSector.percentage.toFixed(2)}%` : ''}</span>
+                    </span>
+                  </div>
+                  <div className="px-4 py-3.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[13px] text-secondary">Stock HHI</span>
+                      <span className="font-mono text-[16px] font-medium text-primary tabular-nums">{portfolioAnalysis.hhi.toFixed(0)}</span>
+                    </div>
+                    <p className="mt-1 text-[12px] text-muted">Sum of squared stock allocation percentages (0–10,000 scale)</p>
+                  </div>
+                </div>
+              )}
             </SectionCard>
           </div>
 
-          <SectionCard className="mb-6" title="Historical risk analysis" subtitle="A current-holdings historical proxy using daily close-to-close returns; it is not a reconstructed account return or a forecast.">
-            {riskLoading ? <div className="animate-pulse rounded-2xl border border-white/10 bg-white/[0.03] p-6 text-sm text-slate-300">Loading one-year historical prices…</div> : portfolioRisk.status === 'empty' ? <p className="text-sm text-slate-400">Risk metrics appear after you add an active holding.</p> : portfolioRisk.status === 'unavailable' ? <div className="rounded-2xl border border-dashed border-white/15 p-6 text-sm text-slate-400">{portfolioRisk.reasons.join(' ') || 'Historical risk metrics are unavailable.'}</div> : <>
-              {portfolioRisk.status !== 'valid' ? <div className="mb-4 rounded-2xl border border-gold/25 bg-gold/10 p-4 text-sm text-gold">Historical risk is partial or insufficient. {portfolioRisk.reasons.join(' ') || 'Some metrics could not be calculated from the available observations.'}</div> : null}
-              {portfolioRisk.portfolio ? <div className="grid gap-4 sm:grid-cols-3"><div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4"><p className="text-xs uppercase tracking-[0.16em] text-slate-500">Annualized volatility</p><p className="mt-2 text-2xl font-semibold text-white">{formatPercent(portfolioRisk.portfolio.volatility * 100)}</p></div><div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4"><p className="text-xs uppercase tracking-[0.16em] text-slate-500">Maximum drawdown</p><p className="mt-2 text-2xl font-semibold text-rose-200">{formatPercent(portfolioRisk.portfolio.maximumDrawdown * 100)}</p></div><div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4"><p className="text-xs uppercase tracking-[0.16em] text-slate-500">Proxy return</p><p className={`mt-2 text-2xl font-semibold ${pnlClass(portfolioRisk.portfolio.cumulativeReturn)}`}>{formatPercent(portfolioRisk.portfolio.cumulativeReturn * 100)}</p></div></div> : null}
-              <div className="mt-4 overflow-x-auto"><table className="w-full min-w-[620px] text-left text-sm"><thead className="text-xs uppercase tracking-wider text-slate-500"><tr><th className="pb-3">Holding</th><th className="pb-3">Observations</th><th className="pb-3">Volatility</th><th className="pb-3">Drawdown</th><th className="pb-3">Status</th></tr></thead><tbody>{portfolioRisk.assetRisk.map((item) => <tr key={item.symbol} className="border-t border-white/10"><td className="py-3 font-semibold text-white">{item.symbol}</td><td className="py-3 text-slate-300">{item.observations}</td><td className="py-3 text-slate-300">{item.volatility === null ? 'Unavailable' : formatPercent(item.volatility * 100)}</td><td className="py-3 text-slate-300">{item.maximumDrawdown === null ? 'Unavailable' : formatPercent(item.maximumDrawdown * 100)}</td><td className="py-3 text-slate-400">{item.status === 'valid' ? 'Valid' : item.reason || riskErrors[item.symbol] || 'Partial'}</td></tr>)}</tbody></table></div>
-              <p className="mt-4 text-xs leading-5 text-slate-500">Volatility is sample standard deviation of daily simple returns annualized by √252. Drawdown is the largest peak-to-trough decline in the one-year history returned by the market-data service. These historical measures do not guarantee future outcomes.</p>
-            </>}
+          <SectionCard title="Historical risk analysis" subtitle="Current-holdings historical proxy using daily close-to-close returns; not a forecast">
+            {riskLoading ? (
+              <div className="rounded-[8px] border border-hairline bg-sidebar p-6 text-[13px] text-muted">Loading one-year historical prices…</div>
+            ) : portfolioRisk.status === 'empty' ? (
+              <p className="text-[13px] text-muted">Risk metrics appear after you add an active holding.</p>
+            ) : portfolioRisk.status === 'unavailable' ? (
+              <div className="rounded-[8px] border border-dashed border-hairline p-6 text-[13px] text-muted">
+                {portfolioRisk.reasons.join(' ') || 'Historical risk metrics are unavailable.'}
+              </div>
+            ) : (
+              <>
+                {portfolioRisk.status !== 'valid' ? (
+                  <div className="mb-4 rounded-[8px] border border-warning/25 bg-warning/10 p-3.5 text-[13px] text-warning">
+                    Historical risk is partial or insufficient. {portfolioRisk.reasons.join(' ') || 'Some metrics could not be calculated.'}
+                  </div>
+                ) : null}
+                {portfolioRisk.portfolio ? (
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <div className="rounded-[8px] border border-hairline bg-sidebar p-4">
+                      <p className="text-[12px] text-muted">Annualized volatility</p>
+                      <p className="mt-1.5 font-mono text-[22px] font-medium text-primary tabular-nums">{formatPercent(portfolioRisk.portfolio.volatility * 100)}</p>
+                    </div>
+                    <div className="rounded-[8px] border border-hairline bg-sidebar p-4">
+                      <p className="text-[12px] text-muted">Maximum drawdown</p>
+                      <p className="mt-1.5 font-mono text-[22px] font-medium text-negative tabular-nums">{formatPercent(portfolioRisk.portfolio.maximumDrawdown * 100)}</p>
+                    </div>
+                    <div className="rounded-[8px] border border-hairline bg-sidebar p-4">
+                      <p className="text-[12px] text-muted">Proxy return</p>
+                      <p className={`mt-1.5 font-mono text-[22px] font-medium tabular-nums ${pnlClass(portfolioRisk.portfolio.cumulativeReturn)}`}>
+                        {formatPercent(portfolioRisk.portfolio.cumulativeReturn * 100)}
+                      </p>
+                    </div>
+                  </div>
+                ) : null}
+                <div className="mt-4 overflow-x-auto">
+                  <table className="w-full min-w-[620px] text-left text-[13px]">
+                    <thead className="border-b border-hairline text-[12px] font-medium text-muted">
+                      <tr>
+                        <th className="pb-2.5">Holding</th>
+                        <th className="pb-2.5 text-right">Observations</th>
+                        <th className="pb-2.5 text-right">Volatility</th>
+                        <th className="pb-2.5 text-right">Drawdown</th>
+                        <th className="pb-2.5 text-right">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-hairline">
+                      {portfolioRisk.assetRisk.map((item) => (
+                        <tr key={item.symbol}>
+                          <td className="py-2.5 font-mono font-medium text-primary">{item.symbol}</td>
+                          <td className="py-2.5 text-right font-mono text-secondary">{item.observations}</td>
+                          <td className="py-2.5 text-right font-mono text-secondary">{item.volatility === null ? 'Unavailable' : formatPercent(item.volatility * 100)}</td>
+                          <td className="py-2.5 text-right font-mono text-secondary">{item.maximumDrawdown === null ? 'Unavailable' : formatPercent(item.maximumDrawdown * 100)}</td>
+                          <td className="py-2.5 text-right text-muted">{item.status === 'valid' ? 'Valid' : item.reason || riskErrors[item.symbol] || 'Partial'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="mt-3 text-[12px] leading-5 text-muted">
+                  Volatility is sample standard deviation of daily simple returns annualized by √252. Drawdown is the largest peak-to-trough decline over one year.
+                </p>
+              </>
+            )}
           </SectionCard>
 
-          <SectionCard className="mb-6" title="AI portfolio insights" subtitle="Grounded interpretation of the verified ledger and computed analysis. AI text never changes the financial calculations.">
-            <div className="flex flex-wrap items-center justify-between gap-3"><p className="max-w-2xl text-sm leading-6 text-slate-400">Insights explain concentration, diversification and historical-risk context when the underlying data is available. They are educational decision support, not personalized advice or a forecast.</p><button type="button" className="btn-primary px-4 py-2" onClick={() => void requestPortfolioInsight()} disabled={insightLoading || !selectedId || summary.rows.length === 0}>{insightLoading ? 'Generating…' : 'Generate insights'}</button></div>
-            {insightError ? <div className="mt-4 rounded-2xl border border-gold/25 bg-gold/10 p-4 text-sm text-gold">Portfolio insights are unavailable right now. Deterministic portfolio analysis remains available above.</div> : null}
-            {insight ? <div className="mt-4 rounded-2xl border border-aqua/20 bg-aqua/5 p-4"><p className="whitespace-pre-wrap text-sm leading-6 text-slate-200">{insight.answer}</p><p className="mt-4 text-xs text-slate-500">Based on current ledger and analysis inputs. This interpretation is educational context, not a forecast or personalized buy/sell advice.</p></div> : null}
+          <SectionCard
+            title="AI portfolio insights"
+            subtitle="Grounded interpretation of the verified ledger and computed analysis"
+            action={
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => void requestPortfolioInsight()}
+                disabled={insightLoading || !selectedId || summary.rows.length === 0}
+              >
+                {insightLoading ? 'Generating…' : 'Generate insights'}
+              </button>
+            }
+          >
+            <p className="max-w-2xl text-[13px] leading-6 text-muted">
+              Explains concentration, diversification, and historical-risk context without altering financial calculations.
+            </p>
+            {insightError ? (
+              <div className="mt-4 rounded-[8px] border border-warning/25 bg-warning/10 p-3.5 text-[13px] text-warning">
+                Portfolio insights are unavailable right now. Deterministic portfolio analysis remains available above.
+              </div>
+            ) : null}
+            {insight ? (
+              <div className="mt-4 rounded-[10px] border border-hairline border-l-2 border-l-accent bg-sidebar p-4">
+                {insight.mode === 'deterministic' && <p role="status" className="mb-3 text-[12px] text-warning">AI interpretation was unavailable or could not be validated. Verified calculation summary is shown.</p>}
+                <p className="whitespace-pre-wrap text-[14px] leading-6 text-primary">{insight.answer}</p>
+                <p className="mt-3 text-[12px] text-muted">
+                  Educational context grounded in current ledger and analysis inputs; not a forecast or personalized advice.
+                </p>
+              </div>
+            ) : null}
           </SectionCard>
 
-          <SectionCard className="mb-6" title="Concentration warnings" subtitle={`Analytical warnings only. Stock threshold: ${(portfolioAnalysis.thresholds.stock * 100).toFixed(0)}%; sector threshold: ${(portfolioAnalysis.thresholds.sector * 100).toFixed(0)}%.`}>
-            {!preferences.highRiskTradingWarnings ? <p className="text-sm text-slate-400">High-risk trading warnings are disabled in Profile settings.</p> : !portfolioAnalysis.available ? <p className="text-sm text-slate-400">{portfolioAnalysis.reason || 'Warnings appear after a complete compatible valuation.'}</p> : !visibleStockWarnings.length && !visibleSectorWarnings.length ? <div className="rounded-2xl border border-aqua/20 bg-aqua/10 p-4 text-sm text-aqua">No configured concentration thresholds are exceeded by the currently valued holdings.</div> : <div className="space-y-3">{[...visibleStockWarnings.map((warning) => ({ ...warning, key: `stock-${warning.symbol}`, label: `Stock · ${warning.symbol}` })), ...visibleSectorWarnings.map((warning) => ({ ...warning, key: `sector-${warning.name}`, label: `Sector · ${warning.name}` }))].map((warning) => <div key={warning.key} className="rounded-2xl border border-gold/25 bg-gold/10 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><p className="font-semibold text-white">{warning.label}</p><span className="text-sm text-gold">{warning.percentage.toFixed(2)}% · threshold {warning.threshold.toFixed(0)}%</span></div><p className="mt-2 text-sm leading-6 text-slate-300">{warning.reason} Concentration can increase exposure to company- or sector-specific changes; this is not a prediction or personalized advice.</p></div>)}</div>}
-            {portfolioAnalysis.available && !portfolioAnalysis.sectorCoverage.complete ? <p className="mt-4 text-xs leading-5 text-slate-500">Sector warnings are limited because Unknown sector exposure cannot be treated as a classified sector concentration.</p> : null}
+          <SectionCard
+            title="Concentration warnings"
+            subtitle={`Stock threshold: ${(portfolioAnalysis.thresholds.stock * 100).toFixed(0)}% · Sector threshold: ${(portfolioAnalysis.thresholds.sector * 100).toFixed(0)}%`}
+          >
+            {!preferences.highRiskTradingWarnings ? (
+              <p className="text-[13px] text-muted">High-risk trading warnings are disabled in Profile settings.</p>
+            ) : !portfolioAnalysis.available ? (
+              <p className="text-[13px] text-muted">{portfolioAnalysis.reason || 'Warnings appear after a complete compatible valuation.'}</p>
+            ) : !visibleStockWarnings.length && !visibleSectorWarnings.length ? (
+              <div className="rounded-[8px] border border-positive/25 bg-positive/10 p-3.5 text-[13px] text-positive">
+                No configured concentration thresholds are exceeded by the currently valued holdings.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {[
+                  ...visibleStockWarnings.map((warning) => ({ ...warning, key: `stock-${warning.symbol}`, label: `Stock · ${warning.symbol}` })),
+                  ...visibleSectorWarnings.map((warning) => ({ ...warning, key: `sector-${warning.name}`, label: `Sector · ${warning.name}` })),
+                ].map((warning) => (
+                  <div key={warning.key} className="rounded-[8px] border border-warning/25 bg-warning/10 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[14px] font-medium text-primary">{warning.label}</p>
+                      <span className="font-mono text-[13px] text-warning tabular-nums">
+                        {warning.percentage.toFixed(2)}% · threshold {warning.threshold.toFixed(0)}%
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-[13px] leading-5 text-secondary">
+                      {warning.reason} Concentration can increase exposure to company- or sector-specific changes.
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+            {portfolioAnalysis.available && !portfolioAnalysis.sectorCoverage.complete ? (
+              <p className="mt-3 text-[12px] text-muted">
+                Sector warnings are limited because Unknown sector exposure cannot be treated as a classified sector concentration.
+              </p>
+            ) : null}
           </SectionCard>
         </>
       ) : null}
 
       <div className="page-grid">
-        <SectionCard title="Your portfolios" subtitle="Choose a ledger to view its transactions and derived holdings." action={<div className="flex flex-wrap items-center justify-end gap-2"><select aria-label="Select portfolio" className="input-shell max-w-[180px] bg-panel py-2 text-sm" value={selectedId} onChange={(event) => selectPortfolio(event.target.value)} disabled={loading || portfolios.length === 0}><option value="">Select portfolio</option>{portfolios.map((portfolio) => <option key={portfolio.id} value={portfolio.id}>{portfolio.name}</option>)}</select><button type="button" className="btn-primary px-3 py-2 text-sm" onClick={() => setShowPortfolioForm(true)}><span className="inline-flex items-center gap-1"><Plus className="h-4 w-4" /> Create Portfolio</span></button></div>}>
-          {loading ? <p className="text-sm text-slate-400">Loading portfolios…</p> : portfolios.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-white/15 p-6 text-center"><Wallet className="mx-auto h-8 w-8 text-aqua" /><p className="mt-3 text-sm text-slate-300">Create your first portfolio to begin.</p></div>
-          ) : <div className="space-y-3">{portfolios.map((portfolio) => <button key={portfolio.id} onClick={() => selectPortfolio(portfolio.id)} className={`w-full rounded-2xl border p-4 text-left transition ${portfolio.id === selectedId ? 'border-aqua/50 bg-aqua/10' : 'border-white/10 bg-white/[0.03] hover:border-white/25'}`}><div className="flex items-center justify-between"><span className="font-semibold text-white">{portfolio.name}</span><span className="text-xs text-slate-400">{portfolio.base_currency}</span></div><p className="mt-1 text-xs text-slate-500">Created {formatDate(portfolio.created_at)}</p></button>)}</div>}
+        <SectionCard
+          title="Your portfolios"
+          subtitle="Choose a ledger to view its transactions and derived holdings"
+          action={
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <select
+                aria-label="Select portfolio"
+                className="input-shell h-9 max-w-[180px]"
+                value={selectedId}
+                onChange={(event) => selectPortfolio(event.target.value)}
+                disabled={loading || portfolios.length === 0}
+              >
+                <option value="">Select portfolio</option>
+                {portfolios.map((portfolio) => <option key={portfolio.id} value={portfolio.id}>{portfolio.name}</option>)}
+              </select>
+              <button type="button" className="btn-primary h-9 px-3 text-[13px]" onClick={() => setShowPortfolioForm(true)}>
+                <span className="inline-flex items-center gap-1"><Plus className="h-3.5 w-3.5" strokeWidth={1.5} /> Create Portfolio</span>
+              </button>
+            </div>
+          }
+        >
+          {loading ? (
+            <p className="text-[13px] text-muted">Loading portfolios…</p>
+          ) : portfolios.length === 0 ? (
+            <div className="rounded-[10px] border border-dashed border-hairline p-6 text-center">
+              <Wallet className="mx-auto h-6 w-6 text-muted" strokeWidth={1.5} />
+              <p className="mt-2 text-[13px] text-secondary">Create your first portfolio to begin.</p>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {portfolios.map((portfolio) => (
+                <button
+                  key={portfolio.id}
+                  onClick={() => selectPortfolio(portfolio.id)}
+                  className={`w-full rounded-[8px] border p-3.5 text-left transition-colors duration-150 ${
+                    portfolio.id === selectedId
+                      ? 'border-accent bg-accent/10'
+                      : 'border-hairline bg-sidebar hover:bg-raised/60'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[14px] font-medium text-primary">{portfolio.name}</span>
+                    <span className="ticker-chip text-[11px]">{portfolio.base_currency}</span>
+                  </div>
+                  <p className="mt-1 font-mono text-[12px] text-muted">Created {formatDate(portfolio.created_at)}</p>
+                </button>
+              ))}
+            </div>
+          )}
         </SectionCard>
 
-        <SectionCard title="Current holdings" subtitle="Read-only FIFO projection calculated from your transaction ledger." action={selectedId ? <button className="btn-primary px-4 py-2" onClick={openNewTransaction}><span className="inline-flex items-center gap-2"><Plus className="h-4 w-4" /> Transaction</span></button> : null}>
-          {!selectedId ? <p className="text-sm text-slate-400">Select or create a portfolio.</p> : ledgerLoading ? <p className="text-sm text-slate-400">Loading portfolio holdings…</p> : holdings.length === 0 ? <p className="text-sm text-slate-400">No holdings yet. Add a BUY transaction to get started.</p> : <div className="space-y-3">{summary.rows.map((row) => <div key={row.id} className="rounded-2xl border border-white/10 bg-white/[0.03] p-4"><div className="flex items-center justify-between"><span className="font-semibold text-white">{row.symbol} <span className="text-xs text-slate-500">{row.exchange}</span></span><span className="text-sm text-aqua">{row.quantity?.toLocaleString('en-IN')} units</span></div><div className="mt-2 flex flex-wrap gap-4 text-xs text-slate-400"><span>Avg cost {formatMoney(row.averageCost, row.currency)}</span><span className={pnlClass(row.realizedPnl)}>Realized P&amp;L {formatMoney(row.realizedPnl, row.currency)}</span><span className={pnlClass(row.unrealizedPnl)}>Unrealized {formatMoney(row.unrealizedPnl, row.currency)}</span></div></div>)}</div>}
+        <SectionCard
+          title="Current holdings"
+          subtitle="Read-only FIFO projection from your transaction ledger"
+          action={
+            selectedId ? (
+              <button className="btn-primary h-9 px-3 text-[13px]" onClick={openNewTransaction}>
+                <span className="inline-flex items-center gap-1.5"><Plus className="h-3.5 w-3.5" strokeWidth={1.5} /> Transaction</span>
+              </button>
+            ) : null
+          }
+        >
+          {!selectedId ? (
+            <p className="text-[13px] text-muted">Select or create a portfolio.</p>
+          ) : ledgerLoading ? (
+            <p className="text-[13px] text-muted">Loading portfolio holdings…</p>
+          ) : holdings.length === 0 ? (
+            <p className="text-[13px] text-muted">No holdings yet. Add a BUY transaction to get started.</p>
+          ) : (
+            <div className="divide-y divide-hairline rounded-[10px] border border-hairline bg-sidebar">
+              {summary.rows.map((row) => (
+                <div key={row.id} className="p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[14px] font-medium text-primary">
+                      {row.symbol} <span className="text-[11px] font-normal text-muted">{row.exchange}</span>
+                    </span>
+                    <span className="font-mono text-[13px] text-accent tabular-nums">{row.quantity?.toLocaleString('en-IN')} units</span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-3 font-mono text-[12px] text-muted tabular-nums">
+                    <span>Avg cost {formatMoney(row.averageCost, row.currency)}</span>
+                    <span className={pnlClass(row.realizedPnl)}>Realized {formatMoney(row.realizedPnl, row.currency)}</span>
+                    <span className={pnlClass(row.unrealizedPnl)}>Unrealized {formatMoney(row.unrealizedPnl, row.currency)}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </SectionCard>
       </div>
 
-      <SectionCard className="mt-6" title="Transaction history" subtitle="The transaction ledger is the source of truth for your holdings.">
-        {!selectedId ? <p className="text-sm text-slate-400">Select a portfolio to view transactions.</p> : transactions.length === 0 ? <p className="text-sm text-slate-400">No transactions recorded yet.</p> : <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left text-sm"><thead className="text-xs uppercase tracking-wider text-slate-500"><tr><th className="pb-3">Date</th><th className="pb-3">Position</th><th className="pb-3">Type</th><th className="pb-3">Quantity</th><th className="pb-3">Resolved price</th><th className="pb-3">Fees</th><th className="pb-3 text-right">Actions</th></tr></thead><tbody>{transactions.map((item) => <tr key={item.id} className="border-t border-white/10"><td className="py-4 text-slate-400">{formatDate(item.executed_at)}</td><td className="py-4 font-semibold text-white">{item.symbol} <span className="text-xs text-slate-500">{item.exchange}</span></td><td className={`py-4 font-semibold ${item.transaction_type === 'BUY' ? 'text-aqua' : 'text-rose-300'}`}>{item.transaction_type}</td><td className="py-4 text-slate-300">{Number(item.quantity).toLocaleString('en-IN')}</td><td className="py-4 text-slate-300">{Number(item.unit_price).toFixed(2)} {item.currency}</td><td className="py-4 text-slate-400">{Number(item.fees).toFixed(2)}</td><td className="py-4 text-right"><div className="flex justify-end gap-2"><button className="icon-button" title="Edit transaction" onClick={() => openEditTransaction(item)}><Pencil className="h-4 w-4" /></button><button className="icon-button" title="Delete transaction" onClick={() => void deleteTransaction(item)} disabled={saving}><Trash2 className="h-4 w-4 text-rose-300" /></button></div></td></tr>)}</tbody></table></div>}
+      <SectionCard title="Transaction history" subtitle="The transaction ledger is the source of truth for your holdings">
+        {!selectedId ? (
+          <p className="text-[13px] text-muted">Select a portfolio to view transactions.</p>
+        ) : transactions.length === 0 ? (
+          <p className="text-[13px] text-muted">No transactions recorded yet.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[760px] text-left text-[13px]">
+              <thead className="border-b border-hairline text-[12px] font-medium text-muted">
+                <tr>
+                  <th className="pb-2.5">Date</th>
+                  <th className="pb-2.5">Position</th>
+                  <th className="pb-2.5">Type</th>
+                  <th className="pb-2.5 text-right">Quantity</th>
+                  <th className="pb-2.5 text-right">Resolved price</th>
+                  <th className="pb-2.5 text-right">Fees</th>
+                  <th className="pb-2.5 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-hairline">
+                {transactions.map((item) => (
+                  <tr key={item.id} className="transition-colors hover:bg-raised/40">
+                    <td className="py-3 font-mono text-secondary">{formatDate(item.executed_at)}</td>
+                    <td className="py-3 font-mono font-medium text-primary">
+                      {item.symbol} <span className="text-[11px] font-normal text-muted">{item.exchange}</span>
+                    </td>
+                    <td className={`py-3 font-mono font-medium ${item.transaction_type === 'BUY' ? 'text-positive' : 'text-negative'}`}>
+                      {item.transaction_type}
+                    </td>
+                    <td className="py-3 text-right font-mono text-secondary">{Number(item.quantity).toLocaleString('en-IN')}</td>
+                    <td className="py-3 text-right font-mono text-primary">{Number(item.unit_price).toFixed(2)} {item.currency}</td>
+                    <td className="py-3 text-right font-mono text-muted">{Number(item.fees).toFixed(2)}</td>
+                    <td className="py-3 text-right">
+                      <div className="flex justify-end gap-1.5">
+                        <button className="icon-button !p-1.5" title="Edit transaction" onClick={() => openEditTransaction(item)}>
+                          <Pencil className="h-3.5 w-3.5" strokeWidth={1.5} />
+                        </button>
+                        <button className="icon-button !p-1.5 hover:!border-negative/40 hover:!text-negative" title="Delete transaction" onClick={() => void deleteTransaction(item)} disabled={saving}>
+                          <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </SectionCard>
 
-      {showPortfolioForm ? <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"><form onSubmit={createPortfolio} className="glass-panel w-full max-w-md rounded-3xl p-6"><div className="flex items-center justify-between"><h3 className="font-display text-2xl text-white">New portfolio</h3><button type="button" className="icon-button" onClick={() => setShowPortfolioForm(false)}><X className="h-4 w-4" /></button></div><label className="mt-6 block text-sm text-slate-300">Portfolio name<input className="input-shell mt-2 w-full bg-white/[0.04]" value={portfolioName} onChange={(event) => setPortfolioName(event.target.value)} placeholder="Long-term investments" autoFocus /></label><button className="btn-primary mt-5 w-full" disabled={saving}>{saving ? 'Creating…' : 'Create portfolio'}</button></form></div> : null}
+      {showPortfolioForm ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
+          <form onSubmit={createPortfolio} className="glass-panel w-full max-w-md rounded-[14px] p-6 shadow-popover">
+            <div className="flex items-center justify-between">
+              <h3 className="text-[18px] font-medium text-primary">New portfolio</h3>
+              <button type="button" className="icon-button !p-1.5" onClick={() => setShowPortfolioForm(false)}>
+                <X className="h-4 w-4" strokeWidth={1.5} />
+              </button>
+            </div>
+            <label className="mt-5 block text-[13px] text-secondary">
+              Portfolio name
+              <input
+                className="input-shell mt-1.5 h-10 w-full"
+                value={portfolioName}
+                onChange={(event) => setPortfolioName(event.target.value)}
+                placeholder="Long-term investments"
+                autoFocus
+              />
+            </label>
+            <button className="btn-primary mt-5 h-10 w-full" disabled={saving}>
+              {saving ? 'Creating…' : 'Create portfolio'}
+            </button>
+          </form>
+        </div>
+      ) : null}
 
-      {showTransactionForm ? <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/60 p-4"><form onSubmit={saveTransaction} className="glass-panel my-8 w-full max-w-2xl rounded-3xl p-6"><div className="flex items-center justify-between"><h3 className="font-display text-2xl text-white">{editingTransaction ? 'Edit transaction' : 'Add transaction'}</h3><button type="button" className="icon-button" onClick={() => setShowTransactionForm(false)}><X className="h-4 w-4" /></button></div><div className="mt-6 grid gap-4 sm:grid-cols-2"><label className="text-sm text-slate-300">Symbol<input className="input-shell mt-2 w-full bg-white/[0.04] uppercase" value={transaction.symbol} onChange={(event) => setTransaction({ ...transaction, symbol: event.target.value })} placeholder="TCS" /></label><label className="text-sm text-slate-300">Exchange<input className="input-shell mt-2 w-full bg-white/[0.04] uppercase" value={transaction.exchange} onChange={(event) => setTransaction({ ...transaction, exchange: event.target.value })} /></label><label className="text-sm text-slate-300">Currency<input className="input-shell mt-2 w-full bg-white/[0.04] uppercase" value={transaction.currency} onChange={(event) => setTransaction({ ...transaction, currency: event.target.value })} /></label><label className="text-sm text-slate-300">Type<select className="input-shell mt-2 w-full bg-panel" value={transaction.transaction_type} onChange={(event) => setTransaction({ ...transaction, transaction_type: event.target.value })}><option value="BUY">BUY</option><option value="SELL">SELL</option></select></label><label className="text-sm text-slate-300">Quantity<input type="number" min="0" step="any" className="input-shell mt-2 w-full bg-white/[0.04]" value={transaction.quantity} onChange={(event) => setTransaction({ ...transaction, quantity: event.target.value })} /></label><label className="text-sm text-slate-300 sm:col-span-2">Executed date/time<input type="datetime-local" className="input-shell mt-2 w-full bg-white/[0.04]" value={transaction.executed_at} onChange={(event) => setTransaction({ ...transaction, executed_at: event.target.value })} /></label></div><p className="mt-4 text-xs leading-5 text-slate-400">The server resolves the nearest available NSE market price at or before this timestamp. No manual unit price or fee is accepted. If no historical quote is available, the transaction is rejected instead of using a fabricated price.</p><button className="btn-primary mt-5 w-full" disabled={saving}>{saving ? 'Resolving market price…' : editingTransaction ? 'Save changes' : 'Add transaction'}</button></form></div> : null}
+      {showTransactionForm ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/65 p-4">
+          <form onSubmit={saveTransaction} className="glass-panel my-8 w-full max-w-2xl rounded-[14px] p-6 shadow-popover">
+            <div className="flex items-center justify-between">
+              <h3 className="text-[18px] font-medium text-primary">{editingTransaction ? 'Edit transaction' : 'Add transaction'}</h3>
+              <button type="button" className="icon-button !p-1.5" onClick={() => setShowTransactionForm(false)}>
+                <X className="h-4 w-4" strokeWidth={1.5} />
+              </button>
+            </div>
+            <div className="mt-5 grid gap-4 sm:grid-cols-2">
+              <label className="text-[13px] text-secondary">
+                Symbol
+                <input className="input-shell mt-1.5 h-10 w-full font-mono uppercase" value={transaction.symbol} onChange={(event) => setTransaction({ ...transaction, symbol: event.target.value })} placeholder="TCS" />
+              </label>
+              <label className="text-[13px] text-secondary">
+                Exchange
+                <input className="input-shell mt-1.5 h-10 w-full font-mono uppercase" value={transaction.exchange} onChange={(event) => setTransaction({ ...transaction, exchange: event.target.value })} />
+              </label>
+              <label className="text-[13px] text-secondary">
+                Currency
+                <input className="input-shell mt-1.5 h-10 w-full font-mono uppercase" value={transaction.currency} onChange={(event) => setTransaction({ ...transaction, currency: event.target.value })} />
+              </label>
+              <label className="text-[13px] text-secondary">
+                Type
+                <select className="input-shell mt-1.5 h-10 w-full" value={transaction.transaction_type} onChange={(event) => setTransaction({ ...transaction, transaction_type: event.target.value })}>
+                  <option value="BUY">BUY</option>
+                  <option value="SELL">SELL</option>
+                </select>
+              </label>
+              <label className="text-[13px] text-secondary">
+                Quantity
+                <input type="number" min="0" step="any" className="input-shell mt-1.5 h-10 w-full font-mono tabular-nums" value={transaction.quantity} onChange={(event) => setTransaction({ ...transaction, quantity: event.target.value })} />
+              </label>
+              <label className="text-[13px] text-secondary sm:col-span-2">
+                Executed date/time
+                <input type="datetime-local" className="input-shell mt-1.5 h-10 w-full font-mono" value={transaction.executed_at} onChange={(event) => setTransaction({ ...transaction, executed_at: event.target.value })} />
+              </label>
+            </div>
+            <p className="mt-4 text-[12px] leading-5 text-muted">
+              The server resolves the nearest available NSE market price at or before this timestamp. If no historical quote is available, the transaction is rejected instead of using a fabricated price.
+            </p>
+            <button className="btn-primary mt-5 h-10 w-full" disabled={saving}>
+              {saving ? 'Resolving market price…' : editingTransaction ? 'Save changes' : 'Add transaction'}
+            </button>
+          </form>
+        </div>
+      ) : null}
     </div>
   )
 }

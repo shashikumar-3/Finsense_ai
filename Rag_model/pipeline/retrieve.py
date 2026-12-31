@@ -14,6 +14,10 @@ import re
 from typing import Any
 
 from dotenv import load_dotenv
+try:
+    from ..news.article_quality import is_news_article
+except ImportError:
+    from news.article_quality import is_news_article
 
 try:
     from .embed_store import (
@@ -74,6 +78,18 @@ def _annotate_news_freshness(document: dict[str, Any] | None) -> dict[str, Any] 
     if not isinstance(news, dict):
         return annotated
 
+    rejected = False
+    for key in ('articles', 'top_headlines'):
+        original = news.get(key) or []
+        filtered = [article for article in original if isinstance(article, dict) and is_news_article(article)]
+        if len(filtered) != len(original):
+            rejected = True
+        news[key] = filtered
+    if rejected:
+        # Old aggregate sentiment/hype included non-news pages; don't present it as evidence.
+        news['is_valid'] = False
+        news['hype_score'] = None
+        news['overall_sentiment'] = None
     article_dates = []
     for article in (news.get("articles") or news.get("top_headlines") or []):
         timestamp = _parse_iso_datetime(article.get("published_date")) if isinstance(article, dict) else None

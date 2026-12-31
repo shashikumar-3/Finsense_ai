@@ -1,4 +1,6 @@
 const fs = require('fs')
+const { RagWorker } = require('./ragWorker')
+const { enforceVerifiedMfa } = require('./mfaPolicy')
 const path = require('path')
 const { buildAgentResponseCacheKey, normalizeAgentResponse, normalizeStrengthResponse, isCacheableAgentResponse } = require('./agentResponse')
 const dotenv = require('dotenv')
@@ -28,12 +30,20 @@ const {
   buildPortfolioInsightQuery,
   buildDeterministicPortfolioInsight,
   sanitizeAiText,
+  validateInsightNumbers,
   validatePortfolioInsightPayload,
 } = require('./portfolioInsights')
 const { normalizeCachedSymbols, normalizeNseSymbol, parseNseCsv } = require('./nseDirectory')
 const { selectHistoricalPrice } = require('./portfolioPriceResolver')
 const { accountFifoTransactions } = require('./portfolioAccounting')
 const { analyzeBehavior } = require('./behaviorAnalysis')
+const { createMetadataResolver, normalizeSector } = require('./companyMetadata')
+const { calculatePortfolioFacts } = require('./portfolioFacts')
+const portfolioGenerationPending = new Map()
+const resolveCompanyMetadata = createMetadataResolver({
+  loadCached: symbol => runRagCommand(['stock', symbol, '--skip-news', '--cached-only'], { timeout: 60000 }),
+  loadFresh: symbol => runRagCommand(['stock', symbol, '--skip-news', '--refresh'], { timeout: 90000 }),
+})
 const { buildPlannerExplanation, calculatePlanner, compareScenarios, simulateLifeEvent, calculateFinancialIndependence } = require('./financialPlanner')
 const { buildPortfolioReport, buildFinancialReport, buildStockReport, reportCsv, buildSimplePdf, safeFilename } = require('./reporting')
 const {
@@ -82,6 +92,10 @@ const ragVenvPythonCandidates = [
 ].filter(Boolean)
 let macroLiveCache = { expiresAt: 0, observations: [] }
 const pythonExecutable = ragVenvPythonCandidates.find((candidate) => fs.existsSync(candidate)) || (process.platform === 'win32' ? 'python' : 'python3')
+const chatWorkerCount = Math.min(4, Math.max(1, Number.parseInt(process.env.RAG_WORKERS || '1', 10) || 1))
+const chatWorkers = Array.from({ length: chatWorkerCount }, () => new RagWorker({ executable: pythonExecutable, script: path.join(ragRoot, 'pipeline', 'worker.py'), cwd: ragRoot }))
+if (process.env.RAG_PREWARM === 'true') chatWorkers.forEach(worker => worker.start())
+process.once('exit', () => chatWorkers.forEach(worker => worker.close()))
 const agentResponseCache = new Map()
 const portfolioInsightCache = new Map()
 const marketResponseCache = new Map()
@@ -515,6 +529,7 @@ async function getAuthorizedPortfolioClient(req) {
     authError.status = 401
     throw authError
   }
+  enforceVerifiedMfa(data.user, token)
   return { client, user: data.user }
 }
 
@@ -530,6 +545,7 @@ async function getAuthorizedUser(req) {
   })
   const { data, error } = await client.auth.getUser(token)
   if (error || !data?.user?.id) throw Object.assign(new Error('Authentication could not be verified.'), { status: 401 })
+  enforceVerifiedMfa(data.user, token)
   return { client, user: data.user }
 }
 
@@ -646,7 +662,7 @@ app.get('/api/portfolio/:portfolioId/accounting', async (req, res) => {
     const symbols = [...new Set((transactions || []).filter((row) => Number(row.quantity) > 0).map((row) => String(row.symbol || '').toUpperCase()))]
     const quoteEntries = await Promise.all(symbols.map(async (symbol) => {
       try {
-        const quote = await yahooFinance.quote(`${symbol}.NS`)
+        const quote = await yahooFinance.quote(`${normalizeNseSymbol(symbol)}.NS`)
         return [symbol, {
           price: Number.isFinite(Number(quote?.regularMarketPrice)) ? Number(quote.regularMarketPrice) : null,
           currency: quote?.currency || 'INR',
@@ -799,7 +815,7 @@ app.get('/api/market-overview', async (req, res) => {
 
     const stockResults = await Promise.allSettled(
       marketOverviewSymbols.map(async (symbol) => {
-        const data = await yahooFinance.quote(`${symbol}.NS`)
+        const data = await yahooFinance.quote(`${normalizeNseSymbol(symbol)}.NS`)
         return {
           symbol,
           name: data.shortName || data.longName || symbol,
@@ -873,6 +889,7 @@ app.get('/api/intelligence/stock/:symbol', async (req, res) => {
       request.finally(() => intelligenceInFlight.delete(requestKey)).catch(() => {})
     }
     const result = await request
+    if (result?.document?.market) result.document.market.sector = normalizeSector(result.document.market.sector)
     return res.json(result)
   } catch (error) {
     return sendServerError(res, 'Unable to fetch unified stock intelligence.', error)
@@ -1004,6 +1021,9 @@ app.post('/api/intelligence/refresh', async (req, res) => {
 })
 
 app.post('/api/agent/respond', async (req, res) => {
+  const startedAt = Date.now()
+  const controller = new AbortController()
+  res.on('close', () => { if (!res.writableEnded) controller.abort() })
   try {
     if (enforceRateLimit(req, res, { name: 'agent-response', max: 12 })) return
     const { user } = await getAuthorizedUser(req)
@@ -1019,7 +1039,7 @@ app.post('/api/agent/respond', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Stock symbol is required.' })
     }
 
-    if (!query) {
+    if (!query || query.length > 12000) {
       return res.status(400).json({ success: false, message: 'A question is required.' })
     }
 
@@ -1069,16 +1089,51 @@ app.post('/api/agent/respond', async (req, res) => {
       args.push('--skip-news')
     }
 
-    const result = await runRagCommand(args, { timeout: 120000 })
+    const streaming = body.stream === true
+    const sendEvent = event => { if (!res.destroyed) res.write(JSON.stringify(event) + '\n') }
+    if (streaming) {
+      res.set({ 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' })
+      res.flushHeaders()
+      sendEvent({ type: 'progress', stage: 'preparing_evidence' })
+    }
+    const chatWorker = chatWorkers.reduce((best, worker) => worker.queue.length + Number(Boolean(worker.active)) < best.queue.length + Number(Boolean(best.active)) ? worker : best)
+    const measured = await chatWorker.run(args, { timeout: 120000, signal: controller.signal, onEvent: streaming ? sendEvent : undefined })
+    const result = measured.result
     const payload = normalizeAgentResponse(result, normalizedSymbol)
+    payload.timings = { ...measured.timings, queue_ms: measured.queueMs, worker_ms: measured.workerMs, total_ms: Date.now() - startedAt }
     if (isCacheableAgentResponse(result)) setCachedAgentResponse(cacheKey, payload)
+    if (streaming) { sendEvent({ type: 'complete', ...payload }); return res.end() }
     return res.json(payload)
   } catch (error) {
+    if (res.headersSent) {
+      if (!res.destroyed) res.end(JSON.stringify({ type: 'error', message: 'The analyst request failed or timed out. Retry your question.' }) + '\n')
+      return
+    }
     const status = Number.isInteger(error?.status) ? error.status : 500
     if ([400, 401, 403, 429, 503].includes(status)) return res.status(status).json({ success: false, code: status === 401 ? 'UNAUTHORIZED' : status === 403 ? 'FORBIDDEN' : status === 429 ? 'RATE_LIMITED' : 'REQUEST_INVALID', message: error.message })
     return sendServerError(res, 'Unable to generate AI analyst response.', error)
   }
 })
+
+app.get('/api/company-metadata/:symbol', async (req, res) => {
+  if (enforceRateLimit(req, res, { name: 'company-metadata', windowMs: 60000, max: 60 })) return
+  const symbol = normalizeNseSymbol(req.params.symbol)
+  if (!symbol) return res.status(400).json({ message: 'Invalid NSE symbol' })
+  try { return res.json(await resolveCompanyMetadata(symbol)) }
+  catch { return res.status(502).json({ message: 'Company metadata is temporarily unavailable.' }) }
+})
+
+async function loadPortfolioMarket(holdings) {
+  const symbols = [...new Set(holdings.filter(row => Number(row.quantity) > 0).map(row => normalizeNseSymbol(row.symbol)))]
+  const entries = await Promise.all(symbols.map(async symbol => {
+    const [quote, metadata] = await Promise.all([
+      (async () => { const key = `portfolio-quote:${symbol}`; const cached = getCachedMarketResponse(key); if (cached) return cached; const value = await yahooFinance.quote(`${symbol}.NS`); const quote = { price: value.regularMarketPrice, currency: value.currency, timestamp: value.regularMarketTime }; setCachedMarketResponse(key, quote, 30000); return quote })().catch(() => null),
+      resolveCompanyMetadata(symbol),
+    ])
+    return [symbol, quote, metadata]
+  }))
+  return { quotes: Object.fromEntries(entries.map(([symbol, quote]) => [symbol, quote])), metadata: Object.fromEntries(entries.map(([symbol, , metadata]) => [symbol, metadata])) }
+}
 
 app.post('/api/portfolio/:portfolioId/insights', async (req, res) => {
   try {
@@ -1105,26 +1160,43 @@ app.post('/api/portfolio/:portfolioId/insights', async (req, res) => {
       .order('symbol')
     if (holdingsError) throw holdingsError
 
-    const facts = validatePortfolioInsightPayload(req.body || {}, holdings || [], portfolio)
+    const market = await loadPortfolioMarket(holdings || [])
+    const facts = validatePortfolioInsightPayload({}, holdings || [], portfolio)
+    facts.computed = calculatePortfolioFacts(holdings || [], market.quotes, market.metadata, portfolio)
+    const { calculatePortfolioRisk } = await import(require('node:url').pathToFileURL(path.join(projectRoot, 'client/src/lib/portfolioRisk.js')).href)
+    const history = await Promise.all(Object.keys(market.quotes).map(async symbol => {
+      try {
+        const key = `portfolio-history:${symbol}`
+        let data = getCachedMarketResponse(key)
+        if (!data) { data = await yahooFinance.chart(`${symbol}.NS`, { period1: new Date(Date.now() - 366 * 86400000), interval: '1d' }); setCachedMarketResponse(key, data, 300000) }
+        return [symbol, (data.quotes || []).map(row => ({ date: row.date, close: row.close }))]
+      } catch { return [symbol, []] }
+    }))
+    facts.risk = calculatePortfolioRisk({ summary: { rows: facts.computed.stockAllocations.map(row => ({ ...row, currency: portfolio.base_currency })), marketValue: facts.computed.marketValue, safelyComparable: facts.computed.valuationAvailable }, historicalSeriesBySymbol: Object.fromEntries(history), baseCurrency: portfolio.base_currency }, { asOf: new Date().toISOString() })
     const cacheKey = buildPortfolioInsightCacheKey(user.id, portfolioId, facts)
     const cached = getCachedPortfolioInsight(cacheKey)
     if (cached) return res.json(cached)
 
     let result = null
     try {
-      result = await runRagCommand(
-        ['portfolio', '--query', buildPortfolioInsightQuery(), '--facts', JSON.stringify(facts)],
-        { timeout: 120000 },
-      )
+      let pending = portfolioGenerationPending.get(cacheKey)
+      if (!pending) {
+        pending = runRagCommand(['portfolio', '--query', buildPortfolioInsightQuery(), '--facts', JSON.stringify(facts)], { timeout: 120000 }).finally(() => portfolioGenerationPending.delete(cacheKey))
+        portfolioGenerationPending.set(cacheKey, pending)
+      }
+      result = await pending
     } catch (error) {
       console.warn(`[portfolio-insights] generation failed errorType=${error?.name || 'Error'}`)
     }
     const providerUnavailable = result?.provider === 'fallback' || result?.provider === 'deterministic'
-    const answer = providerUnavailable || !result
+    let answer = providerUnavailable || !result
       ? buildDeterministicPortfolioInsight(facts)
       : sanitizeAiText(result?.response || result?.answer) || buildDeterministicPortfolioInsight(facts)
+    const grounded = validateInsightNumbers(answer, facts)
+    if (!grounded) answer = buildDeterministicPortfolioInsight(facts)
     const payload = {
       success: true,
+      mode: providerUnavailable || !result || !grounded ? 'deterministic' : 'ai',
       answer,
       generatedAt: new Date().toISOString(),
       limitations: [
@@ -1187,10 +1259,11 @@ app.get('/api/portfolio/:portfolioId/behavior', async (req, res) => {
     if (holdingsError) throw holdingsError
 
     const activeHoldings = (holdings || []).filter((holding) => Number(holding.quantity) > 0)
+    const metadata = Object.fromEntries(await Promise.all(activeHoldings.map(async holding => [normalizeNseSymbol(holding.symbol), await resolveCompanyMetadata(holding.symbol)])))
     const quoteEntries = await Promise.all(activeHoldings.map(async (holding) => {
       const symbol = String(holding.symbol || '').toUpperCase()
       try {
-        const quote = await yahooFinance.quote(`${symbol}.NS`)
+        const quote = await yahooFinance.quote(`${normalizeNseSymbol(symbol)}.NS`)
         return [symbol, { price: quote?.regularMarketPrice, currency: quote?.currency || holding.currency, timestamp: quote?.regularMarketTime || null }]
       } catch {
         const cached = getCachedMarketResponse(`quote:${symbol}.NS`)
@@ -1201,7 +1274,7 @@ app.get('/api/portfolio/:portfolioId/behavior', async (req, res) => {
     return res.json({
       success: true,
       portfolio: { id: portfolio.id, name: portfolio.name, baseCurrency: portfolio.base_currency, createdAt: portfolio.created_at },
-      analysis: analyzeBehavior(transactions || [], holdings || [], { currentQuotes: Object.fromEntries(quoteEntries), baseCurrency: portfolio.base_currency }),
+      analysis: analyzeBehavior(transactions || [], holdings || [], { currentQuotes: Object.fromEntries(quoteEntries), baseCurrency: portfolio.base_currency, metadata }),
     })
   } catch (error) {
     const status = Number.isInteger(error?.status) ? error.status : 502
@@ -1652,7 +1725,7 @@ app.post('/api/ripple/simulate', async (req, res) => {
       loadCachedRippleMetadata(symbols),
       ...symbols.map(async (symbol) => {
         try {
-          const quote = await yahooFinance.quote(`${symbol}.NS`)
+          const quote = await yahooFinance.quote(`${normalizeNseSymbol(symbol)}.NS`)
           return [symbol, { price: quote?.regularMarketPrice, currency: quote?.currency || 'INR', timestamp: quote?.regularMarketTime || null }]
         } catch {
           return [symbol, null]
@@ -1694,7 +1767,7 @@ app.post('/api/ripple/explain', async (req, res) => {
       console.warn(`[ripple] explanation generation failed errorType=${error?.name || 'Error'}`)
     }
     const providerUnavailable = result?.provider === 'fallback' || result?.provider === 'deterministic'
-    const answer = providerUnavailable || !result
+    let answer = providerUnavailable || !result
       ? deterministicAnswer
       : sanitizeAiText(result?.response || result?.answer) || deterministicAnswer
     return res.json({ success: true, answer })

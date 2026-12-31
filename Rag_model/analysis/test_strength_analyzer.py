@@ -11,10 +11,16 @@ from Rag_model.analysis.strength_analyzer import (
     score_fundamentals,
     score_news,
     score_technicals,
+    reporting_period_label,
 )
 
 
 class StrengthAnalyzerTests(unittest.TestCase):
+    def test_reporting_period_formats_provider_epoch_and_rejects_invalid_dates(self):
+        self.assertEqual(reporting_period_label(1774915200), '2026-03-31')
+        self.assertEqual(reporting_period_label('2026-09-30'), '2026-09-30')
+        self.assertIsNone(reporting_period_label('unknown'))
+        self.assertIsNone(reporting_period_label(None))
     def test_fundamentals_require_evidence_and_do_not_score_missing_as_zero(self):
         result = score_fundamentals({"metrics": {"revenue_growth": 0.2, "roe": 0.2}, "warnings": []})
         self.assertIsNone(result["score"])

@@ -18,7 +18,7 @@ function LoginPage() {
 
   const redirectTo = location.state?.from
     ? `${location.state.from.pathname}${location.state.from.search ?? ''}`
-    : '/home'
+    : '/overview'
 
   async function handleSubmit(event) {
     event.preventDefault()
@@ -44,33 +44,33 @@ function LoginPage() {
 
   return (
     <AuthLayout
-      eyebrow="Login"
-      title="Welcome back to your investing workspace."
-      description="Use your email or username to access your personal FinSense dashboard, profile, reports, and settings."
+      eyebrow="Account"
+      title="Indian equity research and portfolio tracking in one desk"
+      description="Sign in with your email to open your FinSense workspace, holdings ledger, scenario tools, and saved reports."
       footer={
         <p>
           New here?{' '}
-          <Link to="/sign-in" className="font-medium text-cyan transition hover:text-aqua">
+          <Link to="/sign-in" className="font-medium text-accent transition-colors duration-150 hover:opacity-80">
             Create an account
           </Link>
         </p>
       }
     >
       <div>
-        <p className="text-xs uppercase tracking-[0.28em] text-cyan">Account access</p>
-        <h2 className="mt-3 font-display text-3xl text-white">Login</h2>
+        <p className="text-[12px] font-medium text-muted">Account access</p>
+        <h2 className="mt-1 text-[24px] font-medium tracking-[-0.02em] text-primary">Sign in</h2>
         {import.meta.env.DEV ? (
-          <p className="mt-3 text-sm leading-7 text-slate-400">
-            Development demo credentials are available only in the local development environment.
+          <p className="mt-2 text-[13px] leading-5 text-muted">
+            Development demo credentials are available only in the local environment.
           </p>
         ) : null}
       </div>
 
-      <form className="mt-8 space-y-5" onSubmit={handleSubmit}>
+      <form className="mt-6 space-y-4" onSubmit={handleSubmit}>
         <label className="block">
-          <span className="mb-2 block text-sm text-slate-300">Email address</span>
+          <span className="mb-1.5 block text-[13px] font-medium text-secondary">Email address</span>
           <input
-            className="input-shell w-full"
+            className="input-shell h-10 w-full"
             type="email"
             placeholder="you@example.com"
             value={formData.identifier}
@@ -82,11 +82,11 @@ function LoginPage() {
         </label>
 
         <label className="block">
-          <span className="mb-2 block text-sm text-slate-300">Password</span>
+          <span className="mb-1.5 block text-[13px] font-medium text-secondary">Password</span>
           <input
-            className="input-shell w-full"
+            className="input-shell h-10 w-full"
             type="password"
-            placeholder="Enter your password"
+            placeholder="Enter password"
             value={formData.password}
             onChange={(event) =>
               setFormData((current) => ({ ...current, password: event.target.value }))
@@ -96,20 +96,20 @@ function LoginPage() {
         </label>
 
         {error ? (
-          <div className="rounded-2xl border border-rose-400/20 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+          <div role="alert" className="rounded-[8px] border border-negative/25 bg-negative/10 px-3.5 py-2.5 text-[13px] text-negative">
             {error}
           </div>
         ) : null}
 
-        <button type="submit" className="btn-primary w-full">
+        <button type="submit" className="btn-primary h-10 w-full">
           Login
         </button>
       </form>
 
-      <div className="my-6 flex items-center gap-4">
-        <div className="h-px flex-1 bg-white/10" />
-        <span className="text-xs uppercase tracking-[0.24em] text-slate-500">or</span>
-        <div className="h-px flex-1 bg-white/10" />
+      <div className="my-5 flex items-center gap-3">
+        <div className="h-px flex-1 bg-hairline" />
+        <span className="text-[12px] text-muted">or</span>
+        <div className="h-px flex-1 bg-hairline" />
       </div>
 
       <GoogleSignInButton onSuccess={handleGoogleLogin} onError={setError} text="signin_with" />

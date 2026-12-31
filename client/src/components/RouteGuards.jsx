@@ -56,7 +56,7 @@ export function PublicOnlyRoute() {
         decision: 'redirect-home',
       })
     }
-    return <Navigate to="/home" replace />
+    return <Navigate to="/app" replace />
   }
 
   if (import.meta.env.DEV) {

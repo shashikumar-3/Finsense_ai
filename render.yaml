@@ -40,6 +40,10 @@ services:
         value: "90"
       - key: LLM_RETRY_COUNT
         value: "2"
+      - key: RAG_WORKERS
+        value: "1"
+      - key: RAG_PREWARM
+        value: "true"
       - key: MARKET_TTL_MINUTES
         value: "30"
       - key: NEWS_TTL_MINUTES

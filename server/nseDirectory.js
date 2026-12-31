@@ -1,5 +1,6 @@
 function normalizeNseSymbol(rawSymbol = '') {
   return String(rawSymbol || '')
+    .trim()
     .toUpperCase()
     .replace(/^NSE:/, '')
     .replace(/\.NS$/, '')

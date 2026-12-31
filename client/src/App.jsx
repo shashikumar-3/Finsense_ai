@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
 import { AnimatePresence } from 'framer-motion'
+import MfaBoundary from './components/MfaBoundary'
 import AppShell from './components/AppShell'
 import LoadingScreen from './components/LoadingScreen'
 import { ProtectedRoute, PublicOnlyRoute } from './components/RouteGuards'
@@ -18,12 +19,14 @@ const PortfolioPage = lazy(() => import('./pages/PortfolioPage'))
 const ReportsPage = lazy(() => import('./pages/ReportsPage'))
 const StockDetailPage = lazy(() => import('./pages/StockDetailPage'))
 const StocksPage = lazy(() => import('./pages/StocksPage'))
+const PublicHomePage = lazy(() => import('./pages/PublicHomePage'))
+const PolicyPage = lazy(() => import('./pages/PolicyPage'))
 
 function ProtectedAppLayout() {
   return (
-    <AppShell>
+    <MfaBoundary><AppShell>
       <Outlet />
-    </AppShell>
+    </AppShell></MfaBoundary>
   )
 }
 
@@ -31,7 +34,7 @@ function App() {
   const location = useLocation()
   const { isAuthenticated, isAuthLoading } = useAuth()
 
-  if (isAuthLoading) {
+  if (isAuthLoading && !['/', '/home'].includes(location.pathname)) {
     return <LoadingScreen message="Loading FinSense AI..." />
   }
 
@@ -39,22 +42,25 @@ function App() {
     <AnimatePresence mode="wait">
       <Suspense fallback={<LoadingScreen message="Loading FinSense AI..." />}>
         <Routes location={location} key={location.pathname}>
-        <Route
-          path="/"
-          element={<Navigate to={isAuthenticated ? '/home' : '/login'} replace />}
-        />
+        <Route path="/" element={<PublicHomePage isAuthenticated={isAuthenticated} />} />
+        <Route path="/home" element={<PublicHomePage isAuthenticated={isAuthenticated} />} />
+        <Route path="/privacy" element={<PolicyPage type="privacy" />} />
+        <Route path="/terms" element={<PolicyPage type="terms" />} />
+
 
         <Route element={<PublicOnlyRoute />}>
           <Route path="/login" element={<LoginPage />} />
           <Route path="/sign-in" element={<SignInPage />} />
+          <Route path="/signup" element={<SignInPage />} />
         </Route>
 
         <Route element={<ProtectedRoute />}>
           <Route element={<ProtectedAppLayout />}>
-            <Route path="/home" element={<DashboardPage />} />
+            <Route path="/app" element={<DashboardPage />} />
+            <Route path="/overview" element={<Navigate to="/app" replace />} />
             <Route path="/stocks" element={<StocksPage />} />
             <Route path="/stocks/:symbol" element={<StockDetailPage />} />
-            <Route path="/dashboard" element={<Navigate to="/home" replace />} />
+            <Route path="/dashboard" element={<Navigate to="/overview" replace />} />
             <Route path="/analytics" element={<AnalyticsPage />} />
             <Route path="/behavior" element={<BehaviorPage />} />
             <Route path="/insights" element={<InsightsPage />} />

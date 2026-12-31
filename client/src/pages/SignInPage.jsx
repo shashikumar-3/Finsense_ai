@@ -34,7 +34,7 @@ function SignInPage() {
       return
     }
 
-    navigate('/home', { replace: true })
+    navigate('/overview', { replace: true })
   }
 
   async function handleGoogleSignIn() {
@@ -48,31 +48,31 @@ function SignInPage() {
 
   return (
     <AuthLayout
-      eyebrow="Sign Up"
-      title="Create your FinSense account and start with a protected home view."
-      description="Sign up to unlock personal insights, profile details, reports, and settings nested directly inside your profile page."
+      eyebrow="Register"
+      title="Create your FinSense research workspace"
+      description="Set up an account to track NSE holdings, review investing behavior, run macro sensitivity scenarios, and save financial plans."
       footer={
         <p>
           Already have an account?{' '}
-          <Link to="/login" className="font-medium text-cyan transition hover:text-aqua">
+          <Link to="/login" className="font-medium text-accent transition-colors duration-150 hover:opacity-80">
             Login here
           </Link>
         </p>
       }
     >
       <div>
-        <p className="text-xs uppercase tracking-[0.28em] text-cyan">New account</p>
-        <h2 className="mt-3 font-display text-3xl text-white">Sign Up</h2>
-        <p className="mt-3 text-sm leading-7 text-slate-400">
-          Create your FinSense account. Email confirmation may be required before you log in.
+        <p className="text-[12px] font-medium text-muted">New account</p>
+        <h2 className="mt-1 text-[24px] font-medium tracking-[-0.02em] text-primary">Sign up</h2>
+        <p className="mt-2 text-[13px] leading-5 text-muted">
+          Email confirmation may be required before signing in.
         </p>
       </div>
 
-      <form className="mt-8 space-y-5" onSubmit={handleSubmit}>
+      <form className="mt-6 space-y-4" onSubmit={handleSubmit}>
         <label className="block">
-          <span className="mb-2 block text-sm text-slate-300">Full name</span>
+          <span className="mb-1.5 block text-[13px] font-medium text-secondary">Full name</span>
           <input
-            className="input-shell w-full"
+            className="input-shell h-10 w-full"
             placeholder="Aisha Mehta"
             value={formData.name}
             onChange={(event) =>
@@ -83,11 +83,11 @@ function SignInPage() {
         </label>
 
         <label className="block">
-          <span className="mb-2 block text-sm text-slate-300">Email</span>
+          <span className="mb-1.5 block text-[13px] font-medium text-secondary">Email</span>
           <input
-            className="input-shell w-full"
+            className="input-shell h-10 w-full"
             type="email"
-            placeholder="aisha@finsense.ai"
+            placeholder="aisha@example.com"
             value={formData.email}
             onChange={(event) =>
               setFormData((current) => ({ ...current, email: event.target.value }))
@@ -97,9 +97,9 @@ function SignInPage() {
         </label>
 
         <label className="block">
-          <span className="mb-2 block text-sm text-slate-300">Username</span>
+          <span className="mb-1.5 block text-[13px] font-medium text-secondary">Username</span>
           <input
-            className="input-shell w-full"
+            className="input-shell h-10 w-full"
             placeholder="aishamehta"
             value={formData.username}
             onChange={(event) =>
@@ -110,11 +110,11 @@ function SignInPage() {
         </label>
 
         <label className="block">
-          <span className="mb-2 block text-sm text-slate-300">Password</span>
+          <span className="mb-1.5 block text-[13px] font-medium text-secondary">Password</span>
           <input
-            className="input-shell w-full"
+            className="input-shell h-10 w-full"
             type="password"
-            placeholder="Create a password"
+            placeholder="Minimum 8 characters"
             value={formData.password}
             onChange={(event) =>
               setFormData((current) => ({ ...current, password: event.target.value }))
@@ -125,26 +125,26 @@ function SignInPage() {
         </label>
 
         {error ? (
-          <div className="rounded-2xl border border-rose-400/20 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+          <div role="alert" className="rounded-[8px] border border-negative/25 bg-negative/10 px-3.5 py-2.5 text-[13px] text-negative">
             {error}
           </div>
         ) : null}
 
         {message ? (
-          <div className="rounded-2xl border border-emerald-400/20 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200">
+          <div role="status" className="rounded-[8px] border border-positive/25 bg-positive/10 px-3.5 py-2.5 text-[13px] text-positive">
             {message}
           </div>
         ) : null}
 
-        <button type="submit" className="btn-primary w-full">
+        <button type="submit" className="btn-primary h-10 w-full">
           Create account
         </button>
       </form>
 
-      <div className="my-6 flex items-center gap-4">
-        <div className="h-px flex-1 bg-white/10" />
-        <span className="text-xs uppercase tracking-[0.24em] text-slate-500">or</span>
-        <div className="h-px flex-1 bg-white/10" />
+      <div className="my-5 flex items-center gap-3">
+        <div className="h-px flex-1 bg-hairline" />
+        <span className="text-[12px] text-muted">or</span>
+        <div className="h-px flex-1 bg-hairline" />
       </div>
 
       <GoogleSignInButton onSuccess={handleGoogleSignIn} onError={setError} text="signup_with" />

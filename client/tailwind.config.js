@@ -4,45 +4,55 @@ export default {
   theme: {
     extend: {
       colors: {
-        ink: '#0b1120',
-        panel: '#091611',
-        panelSoft: '#102019',
-        line: 'rgba(148, 163, 184, 0.18)',
-        aqua: '#1ddf8f',
-        sky: '#18b56d',
-        violet: '#0f8b52',
-        cyan: '#5bffbf',
-        gold: '#fbbf24',
-        rose: '#fb7185',
+        // Graphite semantic surface & text ramp (theme-aware via CSS variables)
+        canvas: 'rgb(var(--canvas-rgb) / <alpha-value>)',
+        sidebar: 'rgb(var(--sidebar-rgb) / <alpha-value>)',
+        card: 'rgb(var(--card-rgb) / <alpha-value>)',
+        raised: 'rgb(var(--raised-rgb) / <alpha-value>)',
+        hairline: 'var(--hairline)',
+        primary: 'rgb(var(--text-primary-rgb) / <alpha-value>)',
+        secondary: 'rgb(var(--text-secondary-rgb) / <alpha-value>)',
+        muted: 'rgb(var(--text-muted-rgb) / <alpha-value>)',
+        accent: 'rgb(var(--accent-rgb) / <alpha-value>)',
+        positive: 'rgb(var(--positive-rgb) / <alpha-value>)',
+        negative: 'rgb(var(--negative-rgb) / <alpha-value>)',
+        warning: 'rgb(var(--warning-rgb) / <alpha-value>)',
+
+        // Legacy color aliases harmonized into the quiet graphite + emerald system
+        ink: 'rgb(var(--canvas-rgb) / <alpha-value>)',
+        panel: 'rgb(var(--sidebar-rgb) / <alpha-value>)',
+        panelSoft: 'rgb(var(--card-rgb) / <alpha-value>)',
+        line: 'var(--hairline)',
+        aqua: 'rgb(var(--accent-rgb) / <alpha-value>)',
+        sky: 'rgb(var(--accent-muted-rgb) / <alpha-value>)',
+        violet: 'rgb(var(--text-secondary-rgb) / <alpha-value>)',
+        cyan: 'rgb(var(--accent-rgb) / <alpha-value>)',
+        gold: 'rgb(var(--warning-rgb) / <alpha-value>)',
+        rose: 'rgb(var(--negative-rgb) / <alpha-value>)',
       },
       fontFamily: {
-        display: ['"Space Grotesk"', 'sans-serif'],
-        sans: ['"Poppins"', 'sans-serif'],
+        display: ['"IBM Plex Sans"', '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'sans-serif'],
+        sans: ['"IBM Plex Sans"', '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'sans-serif'],
+        mono: ['"IBM Plex Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace'],
+      },
+      borderRadius: {
+        control: '8px',
+        card: '12px',
+        panel: '16px',
       },
       boxShadow: {
-        glow: '0 30px 80px rgba(2, 6, 23, 0.52)',
-        neon: '0 0 0 1px rgba(125, 211, 252, 0.12), 0 18px 50px rgba(37, 99, 235, 0.18), 0 8px 24px rgba(139, 92, 246, 0.14)',
-        insetSoft: 'inset 0 1px 0 rgba(255,255,255,0.06)',
+        glow: '0 8px 24px rgba(0, 0, 0, 0.28)',
+        neon: 'inset 0 1px 0 rgba(255, 255, 255, 0.08)',
+        insetSoft: 'inset 0 1px 0 rgba(255, 255, 255, 0.06)',
+        surface: '0 1px 2px rgba(0, 0, 0, 0.08)',
+        popover: '0 12px 32px rgba(0, 0, 0, 0.36)',
       },
       backgroundImage: {
-        aurora:
-          'radial-gradient(circle at top left, rgba(29,223,143,0.16), transparent 28%), radial-gradient(circle at top right, rgba(24,181,109,0.18), transparent 30%), radial-gradient(circle at 50% 20%, rgba(15,139,82,0.16), transparent 26%), linear-gradient(180deg, #07110d 0%, #0a1711 100%)',
-        neon:
-          'linear-gradient(135deg, rgba(18,199,119,0.95), rgba(15,168,101,0.92) 52%, rgba(68,240,167,0.95))',
+        aurora: 'none',
+        neon: 'none',
       },
-      animation: {
-        float: 'float 8s ease-in-out infinite',
-        pulseSoft: 'pulseSoft 5s ease-in-out infinite',
-      },
-      keyframes: {
-        float: {
-          '0%, 100%': { transform: 'translateY(0px)' },
-          '50%': { transform: 'translateY(-10px)' },
-        },
-        pulseSoft: {
-          '0%, 100%': { opacity: 0.7 },
-          '50%': { opacity: 1 },
-        },
+      transitionTimingFunction: {
+        calm: 'cubic-bezier(0.22, 1, 0.36, 1)',
       },
     },
   },

@@ -1,4 +1,4 @@
-import { BrainCircuit, Play, RefreshCw, Search } from 'lucide-react'
+import { Play, RefreshCw, Search } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { fetchStockIntelligence } from '../api/intelligenceApi'
@@ -21,7 +21,20 @@ const SHOCK_FIELDS = [
   ['gdp_growth', 'GDP growth', 'percentage points', 'A positive shock represents stronger economic growth.'],
   ['bond_yield', 'Government bond yield', 'basis points', 'Higher yields can increase financing costs.'],
 ]
-const PRESETS = { 'Rising rates': { repo_rate: '1', bond_yield: '25' }, 'Higher crude': { crude_oil: '15' }, 'Rupee depreciation': { usd_inr: '5' }, 'Positive growth': { gdp_growth: '1' } }
+const PRESETS = {
+  'Rising rates': { repo_rate: '1', bond_yield: '25' },
+  'Higher crude': { crude_oil: '15' },
+  'Rupee depreciation': { usd_inr: '5' },
+  'Positive growth': { gdp_growth: '1' },
+}
+
+const tooltipStyle = {
+  backgroundColor: 'var(--chart-tooltip-bg)',
+  border: '1px solid var(--chart-tooltip-border)',
+  borderRadius: '8px',
+  color: 'var(--chart-tooltip-text)',
+  fontSize: '12px',
+}
 
 function formatValue(value, digits = 2) {
   return typeof value === 'number' && Number.isFinite(value) ? new Intl.NumberFormat('en-IN', { maximumFractionDigits: digits }).format(value) : '--'
@@ -37,8 +50,10 @@ function formatStructuredValue(label, value) {
 }
 
 function summarizeStructured(items = []) {
-  return items.filter((item) => item?.value !== null && item?.value !== undefined && item?.value !== '')
-    .map((item) => `${item.label}: ${formatStructuredValue(item.label, item.value)}`).join(' · ')
+  return items
+    .filter((item) => item?.value !== null && item?.value !== undefined && item?.value !== '')
+    .map((item) => `${item.label}: ${formatStructuredValue(item.label, item.value)}`)
+    .join(' · ')
 }
 
 function rippleCoverageLabel(status) {
@@ -54,7 +69,21 @@ function rippleModelBasis() {
 
 function MacroCard({ indicator }) {
   const available = indicator?.status === 'available' || indicator?.status === 'historical_only'
-  return <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4"><div className="flex items-start justify-between gap-3"><p className="text-sm font-medium text-white">{indicator.label}</p><span className="text-[10px] uppercase tracking-[0.16em] text-slate-500">{indicator.status?.replaceAll('_', ' ')}</span></div><p className="mt-3 text-2xl font-semibold text-white">{available && indicator.value !== null ? `${formatValue(indicator.value)} ${indicator.unit || ''}` : 'Data unavailable'}</p><p className="mt-2 text-xs leading-5 text-slate-500">{available ? `Observed ${indicator.date || 'date unavailable'} · ${indicator.source || 'source unavailable'}` : (indicator.reason || 'No verified observation is integrated.')}</p>{indicator.trend ? <p className="mt-2 text-xs text-cyan">Recent direction: {indicator.trend}</p> : null}</div>
+  return (
+    <div className="rounded-[10px] border border-hairline bg-sidebar p-4">
+      <div className="flex items-start justify-between gap-2">
+        <p className="text-[13px] font-medium text-primary">{indicator.label}</p>
+        <span className="ticker-chip text-[10px]">{indicator.status?.replaceAll('_', ' ')}</span>
+      </div>
+      <p className="mt-2.5 font-mono text-[22px] font-medium text-primary tabular-nums">
+        {available && indicator.value !== null ? `${formatValue(indicator.value)} ${indicator.unit || ''}` : 'Data unavailable'}
+      </p>
+      <p className="mt-1.5 text-[12px] leading-5 text-muted">
+        {available ? `Observed ${indicator.date || 'date unavailable'} · ${indicator.source || 'source unavailable'}` : (indicator.reason || 'No verified observation is integrated.')}
+      </p>
+      {indicator.trend ? <p className="mt-1.5 font-mono text-[12px] text-accent">Trend: {indicator.trend}</p> : null}
+    </div>
+  )
 }
 
 function InsightsPage() {
@@ -86,7 +115,10 @@ function InsightsPage() {
   useEffect(() => {
     let cancelled = false
     setLoading(true); setError('')
-    fetchStockIntelligence(selectedSymbol).then((result) => { if (!cancelled) setIntelligence(result.document || result) }).catch((err) => { if (!cancelled) setError(err.message || 'Unable to load insights.') }).finally(() => { if (!cancelled) setLoading(false) })
+    fetchStockIntelligence(selectedSymbol)
+      .then((result) => { if (!cancelled) setIntelligence(result.document || result) })
+      .catch((err) => { if (!cancelled) setError(err.message || 'Unable to load insights.') })
+      .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
   }, [selectedSymbol])
 
@@ -98,7 +130,9 @@ function InsightsPage() {
 
   useEffect(() => {
     let active = true
-    supabase.from('portfolios').select('id, name, base_currency').order('created_at', { ascending: false }).then(({ data }) => { if (active) { setPortfolios(data || []); setRipplePortfolioId(data?.[0]?.id || '') } })
+    supabase.from('portfolios').select('id, name, base_currency').order('created_at', { ascending: false }).then(({ data }) => {
+      if (active) { setPortfolios(data || []); setRipplePortfolioId(data?.[0]?.id || '') }
+    })
     return () => { active = false }
   }, [])
 
@@ -109,7 +143,10 @@ function InsightsPage() {
       searchAbort.current?.abort()
       const controller = new AbortController(); searchAbort.current = controller
       setSearchLoading(true); setSearchError('')
-      fetchNseStocks({ search: query, limit: 12, signal: controller.signal }).then((data) => { if (!controller.signal.aborted) { setStockMatches(data.stocks || []); setActiveMatch(0) } }).catch((reason) => { if (reason?.name !== 'AbortError' && !controller.signal.aborted) { setStockMatches([]); setSearchError(reason.message || 'Stock search is unavailable.') } }).finally(() => { if (!controller.signal.aborted) setSearchLoading(false) })
+      fetchNseStocks({ search: query, limit: 12, signal: controller.signal })
+        .then((data) => { if (!controller.signal.aborted) { setStockMatches(data.stocks || []); setActiveMatch(0) } })
+        .catch((reason) => { if (reason?.name !== 'AbortError' && !controller.signal.aborted) { setStockMatches([]); setSearchError(reason.message || 'Stock search is unavailable.') } })
+        .finally(() => { if (!controller.signal.aborted) setSearchLoading(false) })
     }, 250)
     return () => window.clearTimeout(timer)
   }, [stockQuery])
@@ -135,7 +172,11 @@ function InsightsPage() {
       const { data } = await supabase.auth.getSession()
       const target = rippleTarget === 'portfolio' ? { type: 'portfolio', portfolioId: ripplePortfolioId } : rippleTarget === 'stock' ? { type: 'stock', symbols: [selectedSymbol] } : { type: 'sectors', ...(sectorScope !== 'all' ? { sectors: [sectorScope] } : {}) }
       setRippleResult(await simulateRipple({ shocks, target }, { token: data?.session?.access_token }))
-    } catch (requestError) { setRippleResult(null); setRippleError(requestError.message || 'Economic ripple simulation is unavailable.') } finally { setRippleLoading(false) }
+    } catch (requestError) {
+      setRippleResult(null); setRippleError(requestError.message || 'Economic ripple simulation is unavailable.')
+    } finally {
+      setRippleLoading(false)
+    }
   }
 
   async function requestRippleExplanation() {
@@ -152,7 +193,9 @@ function InsightsPage() {
       } else {
         setRippleExplanation(buildDeterministicRippleExplanation(rippleResult))
       }
-    } finally { setRippleAiLoading(false) }
+    } finally {
+      setRippleAiLoading(false)
+    }
   }
 
   const topHeadlines = isCurrentNews(intelligence?.news) ? intelligence?.news?.top_headlines || [] : []
@@ -162,71 +205,291 @@ function InsightsPage() {
   const rippleRows = rippleTarget === 'stock' ? (rippleResult?.stockImpacts || []).map((item) => ({ ...item, label: item.symbol })) : (rippleResult?.sectorImpacts || []).map((item) => ({ ...item, label: item.sector }))
   const plottableRippleRows = rippleRows.filter((item) => item?.modeledImpactPct !== null && item?.modeledImpactPct !== undefined && Number.isFinite(Number(item.modeledImpactPct)))
 
-  return <div>
-    <PageHeader eyebrow="Insights" title="Actionable intelligence, not just dashboards" description="One concise view of the selected stock, followed by a transparent economic scenario simulator." />
-    <SectionCard className="!overflow-visible" title="Stock intelligence" subtitle="Search any supported NSE-listed stock by company name or symbol. The selected stock is shared with the analysis and stock-impact target.">
-      <div className="relative max-w-2xl"><label htmlFor="insights-stock-search" className="mb-2 block text-sm text-slate-300">Search stock</label><div className="relative"><Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" /><input id="insights-stock-search" className="input-shell w-full pl-11" value={stockQuery} placeholder={`${shortSymbolLabel(selectedSymbol)} or company name`} onFocus={() => setSearchOpen(true)} onChange={(event) => { setStockQuery(event.target.value); setSearchOpen(true) }} onKeyDown={handleSearchKeyDown} onBlur={() => window.setTimeout(() => setSearchOpen(false), 120)} aria-controls="insights-stock-results" aria-expanded={searchOpen} />{searchOpen && stockQuery.trim() ? <div id="insights-stock-results" role="listbox" className="absolute left-0 right-0 top-full z-50 mt-2 max-h-72 overflow-y-auto rounded-2xl border border-cyan/30 bg-[#071b18] p-2 shadow-2xl">{searchLoading ? <p className="p-3 text-sm text-slate-400">Searching supported NSE stocks…</p> : searchError ? <p className="p-3 text-sm text-rose-200">{searchError}</p> : stockMatches.length ? stockMatches.map((stock, index) => <button type="button" role="option" aria-label={`${stock.name || stock.symbol} ${stock.symbol}`} aria-selected={index === activeMatch} key={stock.symbol} className={`flex w-full items-center justify-between rounded-xl px-3 py-3 text-left hover:bg-white/10 ${index === activeMatch ? 'bg-white/10' : ''}`} onMouseDown={(event) => event.preventDefault()} onClick={() => chooseStock(stock)}><span className="text-sm text-white">{stock.name || stock.symbol}</span><span className="text-xs text-cyan">{stock.symbol}</span></button>) : <p className="p-3 text-sm text-slate-500">No supported NSE stock matches.</p>}</div> : null}</div></div>
-      {!searchOpen || !stockQuery.trim() ? <div className="mt-5 flex flex-wrap gap-2">{popularNseSymbols.map((symbol) => <button type="button" key={symbol} onClick={() => chooseStock(symbol)} className={`rounded-xl border px-3 py-2 text-xs ${selectedSymbol === symbol ? 'border-cyan bg-cyan/10 text-white' : 'border-white/10 text-slate-400 hover:text-white'}`}>{symbol}</button>)}</div> : null}
-      <div className="mt-6 grid gap-4 lg:grid-cols-[1.1fr_0.9fr]"><div className="rounded-2xl border border-cyan/20 bg-cyan/10 p-5"><p className="text-xs uppercase tracking-[0.2em] text-cyan">Selected stock</p><h2 className="mt-2 font-display text-3xl text-white">{shortSymbolLabel(selectedSymbol)}</h2><p className="mt-3 text-sm leading-7 text-slate-300">{loading ? 'Loading stock intelligence…' : intelligence?.analysis?.recommendation || 'Recommendation unavailable.'}</p>{!loading ? <p className="mt-3 text-xs leading-6 text-slate-400">{summarizeStructured(marketDetails)}{newsDetails.length ? ` · ${summarizeStructured(newsDetails)}` : ''}</p> : null}</div><div className="rounded-2xl border border-white/10 bg-white/[0.03] p-5"><p className="text-xs uppercase tracking-[0.2em] text-cyan">News context</p><p className="mt-3 text-sm leading-7 text-slate-300">{isCurrentNews(intelligence?.news) ? topHeadlines[0]?.headline || intelligence?.news?.overall_sentiment || 'Current news evidence is limited.' : 'Recent company news is unavailable; historical articles are not treated as current evidence.'}</p></div></div>
-      {error ? <div className="mt-4 rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200">{error}</div> : null}
-      {!loading ? <details className="mt-4 rounded-2xl border border-white/10 bg-white/[0.03] p-4"><summary className="cursor-pointer text-sm font-medium text-white">Technical and news details</summary><div className="mt-4 grid gap-4 lg:grid-cols-2"><div><p className="text-xs uppercase tracking-[0.2em] text-cyan">Technical indicators</p><p className="mt-3 text-sm leading-7 text-slate-300">{summarizeStructured(marketDetails) || 'Technical detail unavailable.'}</p><p className="mt-3 text-xs leading-5 text-slate-500">RSI measures momentum, moving averages describe trend context, and MACD helps interpret momentum changes. None guarantees a future price move.</p></div><div><p className="text-xs uppercase tracking-[0.2em] text-cyan">Sentiment evidence</p><p className="mt-3 text-sm leading-7 text-slate-300">{summarizeStructured(newsDetails) || 'Sentiment detail unavailable.'}</p><p className="mt-3 text-xs leading-5 text-slate-500">{topHeadlines.length ? `${topHeadlines.length} current headline(s) available.` : 'No current headline evidence is available.'}</p></div></div></details> : null}
-    </SectionCard>
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow="Insights"
+        title="Actionable intelligence and macro scenarios"
+        description="Concise stock briefing paired with a transparent economic sensitivity simulator."
+      />
 
-    <div className="mt-6"><SectionCard title="Economic Ripple Simulator" subtitle="Test hypothetical economic changes against supported sectors, the selected NSE stock, or your authenticated portfolio. Results are sensitivity estimates, not forecasts or investment advice." action={<button type="button" className="btn-primary inline-flex items-center gap-2 px-4 py-2 text-sm" onClick={runRipple} disabled={rippleLoading || !preferences.macroRippleScenarios}><Play className="h-4 w-4" />{rippleLoading ? 'Simulating…' : 'Run scenario'}</button>}>
-      <div className="mb-6"><div className="flex items-center gap-2"><BrainCircuit className="h-5 w-5 text-cyan" /><h3 className="font-display text-2xl text-white">Macroeconomic Briefing</h3></div><p className="mt-2 text-sm text-slate-400">Observed readings are shown only when verified in the local historical snapshot. They are separate from the hypothetical shocks below.</p><div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{(briefing?.indicators || []).map((indicator) => <MacroCard key={indicator.key} indicator={indicator} />)}</div>{briefing?.macroNews?.message ? <p className="mt-3 text-xs text-slate-500">Macro release feed: {briefing.macroNews.message}</p> : null}</div>
-      <div className="flex flex-wrap items-center gap-2"><span className="text-sm text-slate-300">Hypothetical presets:</span>{Object.entries(PRESETS).map(([name, values]) => <button type="button" key={name} className="btn-secondary px-3 py-2 text-xs" onClick={() => setRippleShocks({ ...EMPTY_SHOCKS, ...values })}>{name}</button>)}</div>
-      <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-3">{SHOCK_FIELDS.map(([key, label, unit, help]) => <label key={key} className="rounded-2xl border border-white/10 bg-white/[0.03] p-4"><span className="text-sm text-white">{label}</span><span className="mt-1 block text-xs text-slate-500">Shock in {unit}; leave blank to exclude.</span><span className="mt-1 block text-xs text-slate-500">{help}</span><input aria-label={`${label} shock`} className="input-shell mt-3 w-full" type="number" step="any" value={rippleShocks[key]} onChange={(event) => setRippleShocks((current) => ({ ...current, [key]: event.target.value }))} /></label>)}</div>
-      <div className="mt-5 grid gap-3 md:grid-cols-3"><label className="rounded-2xl border border-white/10 bg-white/[0.03] p-4"><span className="text-xs uppercase tracking-[0.16em] text-slate-500">Target</span><select className="input-shell mt-2 w-full" value={rippleTarget} onChange={(event) => setRippleTarget(event.target.value)}><option value="sectors">Sector impact</option><option value="stock">Selected stock: {selectedSymbol}</option><option value="portfolio" disabled={!portfolios.length}>My portfolio</option></select></label>{rippleTarget === 'sectors' ? <label className="rounded-2xl border border-white/10 bg-white/[0.03] p-4"><span className="text-xs uppercase tracking-[0.16em] text-slate-500">Sector scope</span><select className="input-shell mt-2 w-full" value={sectorScope} onChange={(event) => setSectorScope(event.target.value)}><option value="all">Compare supported sectors</option>{supportedSectors.map((sector) => <option key={sector} value={sector}>{sector}</option>)}</select></label> : null}{rippleTarget === 'portfolio' ? <label className="rounded-2xl border border-white/10 bg-white/[0.03] p-4"><span className="text-xs uppercase tracking-[0.16em] text-slate-500">Portfolio</span><select aria-label="Ripple portfolio" className="input-shell mt-2 w-full" value={ripplePortfolioId} onChange={(event) => setRipplePortfolioId(event.target.value)}>{portfolios.map((portfolio) => <option key={portfolio.id} value={portfolio.id}>{portfolio.name}</option>)}</select></label> : null}<button type="button" className="btn-secondary self-end px-4 py-3 text-sm" onClick={() => { setRippleShocks(EMPTY_SHOCKS); setRippleResult(null); setRippleError(''); setRippleExplanation('') }}><RefreshCw className="mr-2 inline h-4 w-4" />Reset</button></div>
-      {rippleError ? <div className="mt-4 rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200">{rippleError}</div> : null}
-      {rippleResult ? <div className="mt-6 space-y-5">
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="rounded-2xl border border-aqua/20 bg-aqua/10 p-4">
-            <p className="text-xs uppercase tracking-[0.18em] text-aqua">Relationship coverage</p>
-            <p className="mt-2 text-xl font-semibold text-white">{rippleCoverageLabel(rippleResult.status)}</p>
-          </div>
-          <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
-            <p className="text-xs uppercase tracking-[0.18em] text-slate-500">Model basis</p>
-            <p className="mt-2 text-xl font-semibold text-white">{rippleModelBasis()}</p>
-          </div>
-          {rippleResult.portfolio && rippleResult.portfolio.status !== 'not_requested' ? <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
-            <p className="text-xs uppercase tracking-[0.18em] text-slate-500">Weighted portfolio sensitivity</p>
-            <p className="mt-2 text-xl font-semibold text-white">{rippleResult.portfolio.modeledImpactPct === null || rippleResult.portfolio.modeledImpactPct === undefined ? 'Unavailable' : `${formatValue(rippleResult.portfolio.modeledImpactPct)}%`}</p>
-            {rippleResult.portfolio.coveragePct !== null && rippleResult.portfolio.coveragePct !== undefined ? <p className="mt-1 text-xs text-slate-500">Coverage: {formatValue(rippleResult.portfolio.coveragePct)}%</p> : null}
-          </div> : null}
-        </div>
-        <div className="grid gap-6 lg:grid-cols-[1.2fr_0.8fr]">
-          <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
-            <p className="text-sm font-medium text-white">Modeled {rippleTarget === 'stock' ? 'stock' : 'sector'} impact (%)</p>
-            <p className="mt-1 text-xs text-slate-500">These are modeled sensitivities relative to the no-shock reference, not historical returns.</p>
-            {plottableRippleRows.length ? <div className="mt-3 h-80">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={plottableRippleRows} layout="vertical" margin={{ left: 20, right: 12 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#ffffff18" />
-                  <XAxis type="number" stroke="#94a3b8" />
-                  <YAxis type="category" dataKey="label" width={140} stroke="#94a3b8" tick={{ fontSize: 11 }} />
-                  <Tooltip cursor={false} formatter={(value) => [`${formatValue(Number(value))}%`, 'Modeled sensitivity']} contentStyle={{ background: '#071b18', border: '1px solid #ffffff22' }} />
-                  <Bar dataKey="modeledImpactPct">
-                    {plottableRippleRows.map((item) => <Cell key={item.label} fill={Number(item.modeledImpactPct) >= 0 ? '#2ce57e' : '#fb7185'} />)}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            </div> : <div className="mt-6 rounded-2xl border border-dashed border-white/10 p-4 text-sm text-slate-400">No numeric modeled result is available for this target. A missing result is different from zero impact.</div>}
-          </div>
-          <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
-            <p className="text-sm font-medium text-white">How to interpret these results</p>
-            <ul className="mt-3 space-y-2 text-sm leading-6 text-slate-400">
-              {(rippleResult.assumptions || []).map((item) => <li key={item}>• {item}</li>)}
-              {(rippleResult.limitations || []).map((item) => <li key={item} className="text-amber-200">• {item}</li>)}
-            </ul>
+      <SectionCard className="!overflow-visible" title="Stock intelligence" subtitle="Search any supported NSE stock. The selected symbol feeds both this summary and the stock-impact scenario target.">
+        <div className="relative max-w-2xl">
+          <label htmlFor="insights-stock-search" className="mb-1.5 block text-[13px] font-medium text-secondary">Search stock</label>
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" strokeWidth={1.5} />
+            <input
+              id="insights-stock-search"
+              className="input-shell h-10 w-full !pl-10"
+              value={stockQuery}
+              placeholder={`${shortSymbolLabel(selectedSymbol)} or company name`}
+              onFocus={() => setSearchOpen(true)}
+              onChange={(event) => { setStockQuery(event.target.value); setSearchOpen(true) }}
+              onKeyDown={handleSearchKeyDown}
+              onBlur={() => window.setTimeout(() => setSearchOpen(false), 120)}
+              aria-controls="insights-stock-results"
+              aria-expanded={searchOpen}
+            />
+            {searchOpen && stockQuery.trim() ? (
+              <div id="insights-stock-results" role="listbox" className="absolute left-0 right-0 top-full z-50 mt-1.5 max-h-72 overflow-y-auto rounded-[10px] border border-hairline bg-card p-1.5 shadow-popover">
+                {searchLoading ? (
+                  <p className="p-2.5 text-[13px] text-muted">Searching supported NSE stocks…</p>
+                ) : searchError ? (
+                  <p className="p-2.5 text-[13px] text-negative">{searchError}</p>
+                ) : stockMatches.length ? (
+                  stockMatches.map((stock, index) => (
+                    <button
+                      type="button"
+                      role="option"
+                      aria-label={`${stock.name || stock.symbol} ${stock.symbol}`}
+                      aria-selected={index === activeMatch}
+                      key={stock.symbol}
+                      className={`flex w-full items-center justify-between rounded-[6px] px-3 py-2 text-left text-[13px] transition-colors ${index === activeMatch ? 'bg-raised text-primary' : 'text-secondary hover:bg-raised/60 hover:text-primary'}`}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => chooseStock(stock)}
+                    >
+                      <span>{stock.name || stock.symbol}</span>
+                      <span className="font-mono text-[12px] text-accent">{stock.symbol}</span>
+                    </button>
+                  ))
+                ) : (
+                  <p className="p-2.5 text-[13px] text-muted">No supported NSE stock matches.</p>
+                )}
+              </div>
+            ) : null}
           </div>
         </div>
-        <div className="flex flex-wrap gap-3">
-          <button type="button" className="btn-secondary px-4 py-2 text-sm" onClick={requestRippleExplanation} disabled={rippleAiLoading}>{rippleAiLoading ? 'Explaining…' : 'Explain scenario'}</button>
-          {rippleExplanation ? <div className="basis-full whitespace-pre-line rounded-2xl border border-violet/20 bg-violet/10 p-4 text-sm leading-7 text-slate-300">{rippleExplanation}</div> : null}
+
+        {!searchOpen || !stockQuery.trim() ? (
+          <div className="mt-4 flex flex-wrap gap-1.5">
+            {popularNseSymbols.map((symbol) => (
+              <button
+                type="button"
+                key={symbol}
+                onClick={() => chooseStock(symbol)}
+                className={`rounded-[6px] border px-2.5 py-1 font-mono text-[12px] transition-colors duration-150 ${
+                  selectedSymbol === symbol
+                    ? 'border-accent bg-accent/10 text-accent'
+                    : 'border-hairline bg-sidebar text-secondary hover:text-primary'
+                }`}
+              >
+                {symbol}
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        <div className="mt-5 grid gap-4 lg:grid-cols-[1.1fr_0.9fr]">
+          <div className="rounded-[10px] border border-hairline border-l-2 border-l-accent bg-sidebar p-4">
+            <p className="text-[12px] font-medium text-muted">Selected stock</p>
+            <h2 className="mt-1 font-mono text-[24px] font-medium text-primary">{shortSymbolLabel(selectedSymbol)}</h2>
+            <p className="mt-2 text-[14px] leading-6 text-secondary">
+              {loading ? 'Loading stock intelligence…' : intelligence?.analysis?.recommendation || 'Recommendation unavailable.'}
+            </p>
+            {!loading ? (
+              <p className="mt-2.5 font-mono text-[12px] leading-5 text-muted">
+                {summarizeStructured(marketDetails)}{newsDetails.length ? ` · ${summarizeStructured(newsDetails)}` : ''}
+              </p>
+            ) : null}
+          </div>
+
+          <div className="rounded-[10px] border border-hairline bg-sidebar p-4">
+            <p className="text-[12px] font-medium text-muted">News context</p>
+            <p className="mt-2 text-[14px] leading-6 text-secondary">
+              {isCurrentNews(intelligence?.news)
+                ? topHeadlines[0]?.headline || intelligence?.news?.overall_sentiment || 'Current news evidence is limited.'
+                : 'Recent company news is unavailable; historical articles are not treated as current evidence.'}
+            </p>
+          </div>
         </div>
-      </div> : <p className="mt-5 text-sm text-slate-500">Enter a hypothetical shock and run a scenario. No current macroeconomic readings are assumed.</p>}
-    </SectionCard></div>
-  </div>
+
+        {error ? <div role="alert" className="mt-4 rounded-[8px] border border-negative/25 bg-negative/10 px-4 py-3 text-[13px] text-negative">{error}</div> : null}
+
+        {!loading ? (
+          <details className="mt-4 rounded-[8px] border border-hairline bg-sidebar p-3.5">
+            <summary className="cursor-pointer text-[13px] font-medium text-primary">Technical and news details</summary>
+            <div className="mt-4 grid gap-4 border-t border-hairline pt-4 lg:grid-cols-2">
+              <div>
+                <p className="text-[12px] font-medium text-accent">Technical indicators</p>
+                <p className="mt-2 font-mono text-[13px] leading-6 text-secondary">{summarizeStructured(marketDetails) || 'Technical detail unavailable.'}</p>
+                <p className="mt-2 text-[12px] leading-5 text-muted">RSI measures momentum, moving averages describe trend context, and MACD helps interpret momentum changes. None guarantees a future price move.</p>
+              </div>
+              <div>
+                <p className="text-[12px] font-medium text-accent">Sentiment evidence</p>
+                <p className="mt-2 font-mono text-[13px] leading-6 text-secondary">{summarizeStructured(newsDetails) || 'Sentiment detail unavailable.'}</p>
+                <p className="mt-2 text-[12px] leading-5 text-muted">{topHeadlines.length ? `${topHeadlines.length} current headline(s) available.` : 'No current headline evidence is available.'}</p>
+              </div>
+            </div>
+          </details>
+        ) : null}
+      </SectionCard>
+
+      <SectionCard
+        title="Economic Ripple Simulator"
+        subtitle="Test hypothetical macroeconomic shocks against sectors, the selected stock, or your portfolio"
+        action={
+          <button
+            type="button"
+            className="btn-primary inline-flex items-center gap-2"
+            onClick={runRipple}
+            disabled={rippleLoading || !preferences.macroRippleScenarios}
+          >
+            <Play className="h-3.5 w-3.5" strokeWidth={1.5} />
+            {rippleLoading ? 'Simulating…' : 'Run scenario'}
+          </button>
+        }
+      >
+        <div className="mb-6">
+          <h3 className="text-[15px] font-medium text-primary">Macroeconomic briefing</h3>
+          <p className="mt-1 text-[13px] text-muted">
+            Observed readings are shown only when verified in the local historical snapshot and remain separate from hypothetical shocks.
+          </p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {(briefing?.indicators || []).map((indicator) => <MacroCard key={indicator.key} indicator={indicator} />)}
+          </div>
+          {briefing?.macroNews?.message ? <p className="mt-2.5 text-[12px] text-muted">Macro release feed: {briefing.macroNews.message}</p> : null}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 border-t border-hairline pt-5">
+          <span className="text-[13px] text-secondary">Hypothetical presets:</span>
+          {Object.entries(PRESETS).map(([name, values]) => (
+            <button key={name} type="button" className="btn-secondary !px-3 !py-1.5 text-[12px]" onClick={() => setRippleShocks({ ...EMPTY_SHOCKS, ...values })}>
+              {name}
+            </button>
+          ))}
+        </div>
+
+        <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {SHOCK_FIELDS.map(([key, label, unit, help]) => (
+            <label key={key} className="rounded-[10px] border border-hairline bg-sidebar p-3.5">
+              <span className="text-[13px] font-medium text-primary">{label}</span>
+              <span className="mt-0.5 block text-[12px] text-muted">Shock in {unit}; leave blank to exclude</span>
+              <span className="mt-0.5 block text-[12px] text-muted">{help}</span>
+              <input
+                aria-label={`${label} shock`}
+                className="input-shell mt-2.5 h-9 w-full font-mono tabular-nums"
+                type="number"
+                step="any"
+                value={rippleShocks[key]}
+                onChange={(event) => setRippleShocks((current) => ({ ...current, [key]: event.target.value }))}
+              />
+            </label>
+          ))}
+        </div>
+
+        <div className="mt-4 grid gap-3 md:grid-cols-3">
+          <label className="rounded-[10px] border border-hairline bg-sidebar p-3.5">
+            <span className="text-[12px] text-muted">Target</span>
+            <select className="input-shell mt-1.5 h-9 w-full" value={rippleTarget} onChange={(event) => setRippleTarget(event.target.value)}>
+              <option value="sectors">Sector impact</option>
+              <option value="stock">Selected stock: {selectedSymbol}</option>
+              <option value="portfolio" disabled={!portfolios.length}>My portfolio</option>
+            </select>
+          </label>
+          {rippleTarget === 'sectors' ? (
+            <label className="rounded-[10px] border border-hairline bg-sidebar p-3.5">
+              <span className="text-[12px] text-muted">Sector scope</span>
+              <select className="input-shell mt-1.5 h-9 w-full" value={sectorScope} onChange={(event) => setSectorScope(event.target.value)}>
+                <option value="all">Compare supported sectors</option>
+                {supportedSectors.map((sector) => <option key={sector} value={sector}>{sector}</option>)}
+              </select>
+            </label>
+          ) : null}
+          {rippleTarget === 'portfolio' ? (
+            <label className="rounded-[10px] border border-hairline bg-sidebar p-3.5">
+              <span className="text-[12px] text-muted">Portfolio</span>
+              <select aria-label="Ripple portfolio" className="input-shell mt-1.5 h-9 w-full" value={ripplePortfolioId} onChange={(event) => setRipplePortfolioId(event.target.value)}>
+                {portfolios.map((portfolio) => <option key={portfolio.id} value={portfolio.id}>{portfolio.name}</option>)}
+              </select>
+            </label>
+          ) : null}
+          <button
+            type="button"
+            className="btn-secondary self-end h-10"
+            onClick={() => { setRippleShocks(EMPTY_SHOCKS); setRippleResult(null); setRippleError(''); setRippleExplanation('') }}
+          >
+            <RefreshCw className="mr-2 inline h-3.5 w-3.5" strokeWidth={1.5} />
+            Reset
+          </button>
+        </div>
+
+        {rippleError ? <div role="alert" className="mt-4 rounded-[8px] border border-negative/25 bg-negative/10 px-4 py-3 text-[13px] text-negative">{rippleError}</div> : null}
+
+        {rippleResult ? (
+          <div className="mt-6 space-y-5 border-t border-hairline pt-6">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="rounded-[10px] border border-hairline bg-sidebar p-4">
+                <p className="text-[12px] text-muted">Relationship coverage</p>
+                <p className="mt-1.5 text-[16px] font-medium text-primary">{rippleCoverageLabel(rippleResult.status)}</p>
+              </div>
+              <div className="rounded-[10px] border border-hairline bg-sidebar p-4">
+                <p className="text-[12px] text-muted">Model basis</p>
+                <p className="mt-1.5 text-[16px] font-medium text-primary">{rippleModelBasis()}</p>
+              </div>
+              {rippleResult.portfolio && rippleResult.portfolio.status !== 'not_requested' ? (
+                <div className="rounded-[10px] border border-hairline bg-sidebar p-4">
+                  <p className="text-[12px] text-muted">Weighted portfolio sensitivity</p>
+                  <p className="mt-1.5 font-mono text-[20px] font-medium text-primary tabular-nums">
+                    {rippleResult.portfolio.modeledImpactPct === null || rippleResult.portfolio.modeledImpactPct === undefined ? 'Unavailable' : `${formatValue(rippleResult.portfolio.modeledImpactPct)}%`}
+                  </p>
+                  {rippleResult.portfolio.coveragePct !== null && rippleResult.portfolio.coveragePct !== undefined ? (
+                    <p className="mt-1 font-mono text-[12px] text-muted">Coverage: {formatValue(rippleResult.portfolio.coveragePct)}%</p>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+
+            <div className="grid gap-5 lg:grid-cols-[1.25fr_0.75fr]">
+              <div className="rounded-[10px] border border-hairline bg-sidebar p-4">
+                <p className="text-[14px] font-medium text-primary">Modeled {rippleTarget === 'stock' ? 'stock' : 'sector'} impact (%)</p>
+                <p className="mt-1 text-[12px] text-muted">Sensitivities relative to the no-shock reference, not historical returns</p>
+                {plottableRippleRows.length ? (
+                  <div className="chart-wrapper mt-4 h-72">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={plottableRippleRows} layout="vertical" margin={{ left: 16, right: 16 }}>
+                        <CartesianGrid horizontal={false} stroke="var(--chart-grid)" strokeDasharray="3 3" />
+                        <XAxis type="number" tick={{ fill: 'var(--chart-tick)', fontSize: 11, fontFamily: 'IBM Plex Mono, monospace' }} axisLine={false} tickLine={false} />
+                        <YAxis type="category" dataKey="label" width={132} tick={{ fill: 'var(--chart-tick)', fontSize: 11, fontFamily: 'IBM Plex Mono, monospace' }} axisLine={false} tickLine={false} />
+                        <Tooltip cursor={false} formatter={(value) => [`${formatValue(Number(value))}%`, 'Modeled sensitivity']} contentStyle={tooltipStyle} />
+                        <Bar dataKey="modeledImpactPct" radius={[0, 4, 4, 0]}>
+                          {plottableRippleRows.map((item) => <Cell key={item.label} fill={Number(item.modeledImpactPct) >= 0 ? '#4cc38a' : '#e55353'} />)}
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                ) : (
+                  <div className="mt-4 rounded-[8px] border border-dashed border-hairline p-4 text-[13px] text-muted">
+                    No numeric modeled result is available for this target. A missing result is different from zero impact.
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-[10px] border border-hairline bg-sidebar p-4">
+                <p className="text-[14px] font-medium text-primary">How to interpret these results</p>
+                <ul className="mt-3 space-y-2 text-[13px] leading-6 text-secondary">
+                  {(rippleResult.assumptions || []).map((item) => <li key={item}>• {item}</li>)}
+                  {(rippleResult.limitations || []).map((item) => <li key={item} className="text-warning">• {item}</li>)}
+                </ul>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <button type="button" className="btn-secondary" onClick={requestRippleExplanation} disabled={rippleAiLoading}>
+                {rippleAiLoading ? 'Explaining…' : 'Explain scenario'}
+              </button>
+              {rippleExplanation ? (
+                <div className="whitespace-pre-line rounded-[10px] border border-hairline border-l-2 border-l-accent bg-sidebar p-4 text-[13px] leading-6 text-secondary">
+                  {rippleExplanation}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        ) : (
+          <p className="mt-4 text-[13px] text-muted">Enter a hypothetical shock and run a scenario. No current macroeconomic readings are assumed.</p>
+        )}
+      </SectionCard>
+    </div>
+  )
 }
 
 export default InsightsPage

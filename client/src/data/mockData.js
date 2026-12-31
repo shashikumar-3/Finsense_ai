@@ -1,25 +1,25 @@
 import {
   Activity,
   BadgeIndianRupee,
-  BrainCircuit,
+  BarChart3,
   BriefcaseBusiness,
   CandlestickChart,
-  CircleUserRound,
+  Compass,
   Landmark,
-  WalletCards,
   Radar,
-  Sparkles,
+  ShieldAlert,
+  WalletCards,
 } from 'lucide-react'
 
 export const navItems = [
   { label: 'Home', path: '/home', icon: CandlestickChart },
   { label: 'Stocks', path: '/stocks', icon: BadgeIndianRupee },
   { label: 'Analytics', path: '/analytics', icon: Activity },
-  { label: 'Insights', path: '/insights', icon: BrainCircuit },
-  { label: 'Financial Planner', path: '/planner', icon: Sparkles },
+  { label: 'Insights', path: '/insights', icon: Compass },
+  { label: 'Financial Planner', path: '/planner', icon: BarChart3 },
   { label: 'Reports', path: '/reports', icon: Radar },
   { label: 'Portfolio', path: '/portfolio', icon: WalletCards },
-  { label: 'Behavior', path: '/behavior', icon: BrainCircuit },
+  { label: 'Behavior', path: '/behavior', icon: ShieldAlert },
 ]
 
 export const heroMetrics = [
@@ -44,11 +44,11 @@ export const heroMetrics = [
 ]
 
 export const allocationData = [
-  { name: 'Tech', value: 42, color: '#60a5fa' },
-  { name: 'Banking', value: 18, color: '#5eead4' },
-  { name: 'Healthcare', value: 14, color: '#fbbf24' },
-  { name: 'Energy', value: 9, color: '#fb7185' },
-  { name: 'Cash', value: 17, color: '#94a3b8' },
+  { name: 'Tech', value: 42, color: '#2fb87e' },
+  { name: 'Banking', value: 18, color: '#5c88b5' },
+  { name: 'Healthcare', value: 14, color: '#d49a3a' },
+  { name: 'Energy', value: 9, color: '#d96267' },
+  { name: 'Cash', value: 17, color: '#71717a' },
 ]
 
 export const trendData = [
@@ -105,7 +105,7 @@ export const analyticsStats = [
     title: 'Hype score',
     value: '74 / 100',
     description: 'News velocity and social mention intensity remain elevated.',
-    icon: Sparkles,
+    icon: Compass,
   },
   {
     title: 'Fundamental strength',
@@ -167,13 +167,11 @@ export const profileSummary = {
 
 export const profileHighlights = [
   { label: 'Net worth path', value: 'On track', icon: Landmark },
-  { label: 'Decision discipline', value: 'Strong', icon: BrainCircuit },
+  { label: 'Decision discipline', value: 'Strong', icon: Compass },
   { label: 'Portfolio resilience', value: 'Improving', icon: BriefcaseBusiness },
 ]
 
 export const profileAccountItems = [
-  { label: 'Membership', key: 'membership', icon: CircleUserRound },
-  { label: 'Plan status', key: 'planStatus', icon: Landmark },
   { label: 'Joined', key: 'joinedOn', icon: CandlestickChart },
 ]
 

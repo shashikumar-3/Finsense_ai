@@ -1,30 +1,41 @@
-import { ArrowRight, RefreshCw, Sparkles } from 'lucide-react'
+import { ArrowRight, RefreshCw } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { fetchIntelligenceStoreStats, fetchStockIntelligence, refreshStockIntelligence } from '../api/intelligenceApi'
+import { fetchIntelligenceStoreStats, fetchStockIntelligence } from '../api/intelligenceApi'
 import MetricCard from '../components/MetricCard'
 import SectionCard from '../components/SectionCard'
-import { AllocationChart, TrendChart } from '../components/Charts'
+import { TrendChart } from '../components/Charts'
 import { indianStockSymbols, shortSymbolLabel } from '../data/stocksData'
 import { isCurrentNews } from '../lib/newsFreshness'
+import { normalizeSectorName } from '../lib/portfolioAnalysis'
 
 const FEATURED_SYMBOLS = indianStockSymbols.slice(0, 4)
+const SECTOR_COLORS = ['#2fb87e', '#5c88b5', '#d49a3a', '#d96267', '#71717a', '#6b8e78']
 
 function buildSectorAllocation(items) {
   const counts = new Map()
   const total = items.length || 1
-  const colors = ['#60a5fa', '#5eead4', '#fbbf24', '#fb7185', '#94a3b8', '#2dd4bf']
 
   for (const item of items) {
-    const sector = item?.document?.market?.sector || 'Unknown'
+    const sector = normalizeSectorName(item?.document?.market?.sector) || 'Unknown'
     counts.set(sector, (counts.get(sector) || 0) + 1)
   }
 
-  return [...counts.entries()].map(([name, count], index) => ({
-    name,
-    value: Number(((count / total) * 100).toFixed(1)),
-    color: colors[index % colors.length],
-  }))
+  return [...counts.entries()]
+    .map(([name, count], index) => ({
+      name,
+      count,
+      value: Number(((count / total) * 100).toFixed(1)),
+      color: SECTOR_COLORS[index % SECTOR_COLORS.length],
+    }))
+    .sort((a, b) => b.value - a.value)
+}
+
+function sentimentDotColor(sentiment = '') {
+  const normalized = sentiment.toLowerCase()
+  if (normalized === 'positive') return 'bg-positive'
+  if (normalized === 'negative') return 'bg-negative'
+  return 'bg-muted'
 }
 
 function DashboardPage() {
@@ -36,77 +47,50 @@ function DashboardPage() {
   const [error, setError] = useState('')
   const [lastRefreshed, setLastRefreshed] = useState(null)
 
-  useEffect(() => {
-    let cancelled = false
-
-    async function loadDashboard() {
+  async function loadSnapshot(signal, force = false) {
+    setError('')
+    setRefreshing(force)
+    // Statistics are optional: a failed store inspection must not block quotes.
+    void fetchIntelligenceStoreStats({ signal }).then(setStoreStats).catch(() => {})
+    const results = await Promise.allSettled(FEATURED_SYMBOLS.map(async (symbol) => {
       try {
-        setLoading(true)
-        setError('')
-
-        const intelligenceItems = await Promise.all(
-          FEATURED_SYMBOLS.map((symbol) =>
-            fetchStockIntelligence(symbol, { includeNews: true, cachedOnly: true }),
-          ),
-        )
-        const statsResult = await fetchIntelligenceStoreStats()
-
-        if (cancelled) {
-          return
-        }
-
-        setItems(intelligenceItems.filter((item) => item?.document))
-        setStoreStats(statsResult)
-        setLastRefreshed(new Date())
-        setLoading(false)
-
-        setBackgroundRefreshing(true)
-        const refreshedItems = await Promise.all(
-          FEATURED_SYMBOLS.map((symbol) => fetchStockIntelligence(symbol, { includeNews: true })),
-        )
-
-        if (cancelled) {
-          return
-        }
-
-        setItems(refreshedItems.filter((item) => item?.document))
-      } catch (err) {
-        if (!cancelled) {
-          setError(err.message || 'Unable to load dashboard intelligence.')
-        }
-      } finally {
-        if (!cancelled) {
+        const cached = !force && await fetchStockIntelligence(symbol, { includeNews: true, cachedOnly: true, signal })
+        if (cached?.document && !signal.aborted) {
+          setItems(previous => [...previous.filter(item => item.document?.symbol !== cached.document.symbol), cached])
           setLoading(false)
-          setBackgroundRefreshing(false)
+          const updated = Date.parse(cached.document.refresh_metadata?.market_updated_at || cached.document.updated_at || '')
+          if (Number.isFinite(updated) && Date.now() - updated < 5 * 60 * 1000) return cached
         }
-      }
-    }
+      } catch { /* A missing cache must not prevent provider retrieval. */ }
+      if (signal.aborted) return
+      setBackgroundRefreshing(true)
+      const fresh = await fetchStockIntelligence(symbol, { includeNews: true, refresh: force, signal })
+      if (!fresh?.document) throw new Error('No stock record returned by the intelligence service.')
+      if (!signal.aborted) setItems(previous => [...previous.filter(item => item.document?.symbol !== fresh.document.symbol), fresh])
+      return fresh
+    }))
+    if (signal.aborted) return
+    const failures = results.filter(result => result.status === 'rejected')
+    setError(failures.length ? `${failures.length} of ${FEATURED_SYMBOLS.length} stock updates failed. ${failures[0].reason.message} Cached records, if present, remain visible.` : '')
+    if (failures.length < FEATURED_SYMBOLS.length) setLastRefreshed(new Date())
+    setLoading(false)
+    setRefreshing(false)
+    setBackgroundRefreshing(false)
+  }
 
-    loadDashboard()
-
-    return () => {
-      cancelled = true
-    }
+  useEffect(() => {
+    const controller = new AbortController()
+    void loadSnapshot(controller.signal)
+    return () => controller.abort()
   }, [])
 
   async function handleRefresh() {
-    try {
-      setRefreshing(true)
-      setError('')
-      const [batchResult, statsResult] = await Promise.all([
-        refreshStockIntelligence({
-          symbols: FEATURED_SYMBOLS,
-          includeNews: true,
-        }),
-        fetchIntelligenceStoreStats(),
-      ])
-      setItems(batchResult.items || [])
-      setStoreStats(statsResult)
-      setLastRefreshed(new Date())
-    } catch (err) {
-      setError(err.message || 'Unable to refresh dashboard intelligence.')
-    } finally {
+    const signal = AbortSignal.timeout(100000)
+    try { await loadSnapshot(signal, true) }
+    finally {
       setRefreshing(false)
+      setBackgroundRefreshing(false)
+      if (signal.aborted) setError('The refresh timed out. Existing records remain visible. Please retry.')
     }
   }
 
@@ -115,10 +99,10 @@ function DashboardPage() {
   const signalPoints = useMemo(
     () =>
       documents.map((document) => {
-        const rsi = Number(document.market?.rsi)
+        const rsi = document.market?.rsi == null ? NaN : Number(document.market.rsi)
         return {
           month: shortSymbolLabel(document.symbol),
-          wealth: isCurrentNews(document.news) && Number.isFinite(Number(document.news?.hype_score)) ? Number((document.news.hype_score * 100).toFixed(1)) : null,
+          wealth: isCurrentNews(document.news) && typeof document.news?.hype_score === 'number' ? Number((document.news.hype_score * 100).toFixed(1)) : null,
           confidence: Number.isFinite(rsi) ? Number(rsi.toFixed(1)) : null,
         }
       }),
@@ -126,31 +110,30 @@ function DashboardPage() {
   )
 
   const heroMetrics = useMemo(() => {
-    const averageHype =
-      documents.length > 0
-        ? documents.reduce((total, document) => total + (isCurrentNews(document.news) ? (document.news?.hype_score || 0) : 0), 0) / documents.length
-        : 0
+    const currentNews = documents.filter(document => isCurrentNews(document.news) && typeof document.news?.hype_score === 'number')
+    const averageHype = currentNews.length ? currentNews.reduce((total, document) => total + document.news.hype_score, 0) / currentNews.length : null
+    const knownTrends = documents.filter(document => ['Bullish', 'Bearish', 'Neutral', 'Sideways'].includes(document.market?.trend))
     const bearishCount = documents.filter((document) => document.market?.trend === 'Bearish').length
     const newsReady = documents.filter((document) => isCurrentNews(document.news)).length
 
     return [
       {
         label: 'Tracked intelligence',
-        value: String(documents.length),
-        change: `${newsReady}/${documents.length || FEATURED_SYMBOLS.length} with news`,
-        detail: 'Featured dashboard symbols currently indexed with combined market and news reasoning.',
+        value: documents.length ? String(documents.length) : 'Not available',
+        change: newsReady ? `${newsReady} with current news` : 'Current news unavailable',
+        detail: 'Featured symbols indexed with combined market and news reasoning.',
       },
       {
         label: 'Average hype score',
-        value: `${Math.round(averageHype * 100)} / 100`,
-        change: averageHype >= 0.67 ? 'Elevated' : averageHype >= 0.34 ? 'Moderate' : 'Calm',
-        detail: 'Cross-symbol measure of how intense the current narrative flow is across the watchlist.',
+        value: averageHype === null ? 'Not available' : `${Math.round(averageHype * 100)} / 100`,
+        change: averageHype === null ? 'Awaiting dated news' : averageHype >= 0.67 ? 'Elevated' : averageHype >= 0.34 ? 'Moderate' : 'Calm',
+        detail: 'Cross-symbol intensity of current narrative flow across the watchlist.',
       },
       {
         label: 'Bearish setups',
-        value: String(bearishCount),
-        change: `${documents.length - bearishCount} not bearish`,
-        detail: 'Count of tracked names where the technical stack currently resolves to a bearish trend.',
+        value: knownTrends.length ? String(bearishCount) : 'Not available',
+        change: `${knownTrends.length} with technical evidence`,
+        detail: 'Tracked names where the technical stack resolves to a bearish trend.',
       },
     ]
   }, [documents])
@@ -160,9 +143,9 @@ function DashboardPage() {
       documents.slice(0, 3).map((document, index) => ({
         symbol: shortSymbolLabel(document.symbol),
         companyName: document.company_name,
+        trend: document.market?.trend || 'Not available',
         tag: ['Market + news', 'Risk lens', 'Reasoning'][index] || 'Signal',
         text: document.analysis?.recommendation || document.analysis?.market_summary || 'Analysis unavailable.',
-        accent: ['from-sky/30 to-sky/5', 'from-aqua/30 to-aqua/5', 'from-gold/30 to-gold/5'][index] || 'from-sky/30 to-sky/5',
       })),
     [documents],
   )
@@ -181,159 +164,195 @@ function DashboardPage() {
     [documents],
   )
 
+  const refreshedMeta = backgroundRefreshing
+    ? 'Refreshing watchlist intelligence'
+    : lastRefreshed
+      ? `Updated ${lastRefreshed.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`
+      : 'Waiting for provider evidence'
+
   return (
-    <div>
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-3 px-1 text-xs text-slate-400">
-        <span>Market intelligence overview</span>
-        <span>{lastRefreshed ? `Last refreshed ${lastRefreshed.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}` : 'Preparing latest snapshot'}</span>
-      </div>
-      <section className="hero-shell mb-8 min-h-[620px] px-5 py-6 md:px-8 md:py-8 lg:px-12 lg:py-10">
-        <div className="tech-line left-6 top-16 hidden h-28 w-28 lg:block" />
-        <div className="tech-line bottom-14 right-10 hidden h-32 w-32 lg:block" />
-
-        <div className="relative z-10 flex min-h-[430px] flex-col justify-center lg:w-[52%]">
-          <div className="hero-badge inline-flex w-fit items-center gap-2 rounded-full px-4 py-2 text-xs uppercase tracking-[0.28em] text-cyan">
-            Overview
-          </div>
-
-          <h1 className="mt-8 max-w-[11ch] font-display text-5xl font-semibold leading-[0.98] tracking-[-0.04em] text-white sm:text-6xl lg:text-7xl">
-            A cleaner signal layer for investing decisions
-          </h1>
-
-          <p className="mt-8 max-w-xl text-base leading-8 text-slate-300 md:text-lg">
-            FinSense AI now pulls live stock intelligence for the featured watchlist,
-            combining technical posture, recent news, and an advisor-style recommendation
-            into one signal layer.
-          </p>
-          {backgroundRefreshing ? (
-            <p className="mt-4 text-sm text-slate-400">
-              Refreshing featured intelligence in the background...
-            </p>
-          ) : null}
-
-          <div className="mt-10 flex flex-wrap items-center gap-4">
-            <button onClick={handleRefresh} className="btn-primary min-w-44" disabled={refreshing}>
-              <span className="inline-flex items-center gap-2">
-                <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
-                Refresh briefing
-              </span>
+    <div className="workspace-dashboard space-y-6">
+      <section className="workspace-welcome">
+        <div className="workspace-welcome-copy">
+          <div className="workspace-kicker"><span className="status-dot bg-positive" /> Your research desk <span className="workspace-kicker-separator">/</span> NSE · INR</div>
+          <h1>Market overview</h1>
+          <p>Company signals, current news and the shape of your watchlist, gathered in one place to support your research.</p>
+          <div className="workspace-actions">
+            <Link to="/stocks" className="workspace-primary-link">Explore stocks <ArrowRight size={15} /></Link>
+            <button onClick={handleRefresh} className="workspace-refresh-link" disabled={refreshing}>
+              <RefreshCw className={refreshing ? 'animate-spin' : ''} size={14} strokeWidth={1.5} /> Refresh briefing
             </button>
-            <Link to="/stocks" className="btn-secondary min-w-44 text-center">
-              Open stock board
-            </Link>
           </div>
         </div>
-
-        <div className="pointer-events-none absolute inset-y-0 right-0 hidden w-[48%] lg:block">
-          <div className="hex-orb absolute left-[18%] top-[18%] opacity-70" />
-          <div className="hex-orb absolute left-[42%] top-[10%] h-[21rem] w-[18rem]" />
-          <div className="absolute left-[24%] top-[36%] h-44 w-44 rounded-full bg-aqua/12 blur-3xl" />
-          <div className="absolute left-[48%] top-[22%] h-40 w-40 rounded-full bg-cyan/10 blur-3xl" />
-          <div className="absolute bottom-[20%] right-[18%] h-24 w-24 rounded-[28px] border border-white/8 bg-white/[0.03] backdrop-blur-xl" />
-          <div className="absolute bottom-[12%] right-[6%] h-20 w-20 rounded-[24px] border border-white/8 bg-white/[0.03] backdrop-blur-xl" />
-        </div>
-
-        <div className="relative z-10 mt-12 grid gap-4 md:grid-cols-3">
-          {heroMetrics.map((metric) => (
-            <MetricCard key={metric.label} {...metric} />
-          ))}
+        <div className="workspace-welcome-side">
+          <span className="workspace-side-label">Briefing status</span>
+          <span className="workspace-side-state"><i className={`status-dot ${error ? 'bg-warning' : 'bg-positive'}`} /> {error ? 'Needs attention' : loading || backgroundRefreshing ? 'Updating research' : items.length ? 'Research available' : 'No research available'}</span>
+          <span className="workspace-side-meta">{refreshedMeta}</span>
+          <div className="workspace-side-rule" />
+          <span className="workspace-side-note">Evidence and source dates are shown with each analysis.</span>
         </div>
       </section>
 
       {error ? (
-        <div role="alert" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200"><span>{error}</span><button type="button" className="btn-secondary px-3 py-2 text-xs" onClick={handleRefresh}>Retry</button></div>
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-negative/25 bg-negative/10 px-4 py-3 text-[13px] text-negative">
+          <span>{error}</span>
+          <button type="button" className="btn-secondary !px-3 !py-1.5 text-[12px]" onClick={handleRefresh}>
+            Retry
+          </button>
+        </div>
       ) : null}
+
+      <section className="grid gap-4 md:grid-cols-3">
+        {heroMetrics.map((metric) => (
+          <MetricCard key={metric.label} {...metric} />
+        ))}
+      </section>
 
       <div className="page-grid">
         <SectionCard
           title="Signal snapshot"
-          subtitle="Hype intensity versus RSI across the live featured watchlist."
+          subtitle="Hype intensity versus RSI across the live featured watchlist"
           action={
-            <span className="rounded-full border border-cyan/20 bg-cyan/10 px-3 py-1 text-xs font-medium text-cyan">
-              {storeStats?.item_count || 0} stored documents
+            <span className="ticker-chip">
+              {storeStats?.item_count ?? 'Not available'} indexed
             </span>
           }
         >
           {loading ? (
-            <div className="animate-pulse rounded-2xl border border-white/10 bg-white/[0.03] p-6 text-slate-300">Loading dashboard intelligence...</div>
-          ) : signalPoints.length ? (
-            <TrendChart data={signalPoints} />
+            <div className="flex h-[300px] items-center justify-center rounded-[8px] border border-hairline bg-raised/40 text-[13px] text-muted">
+              Loading dashboard intelligence
+            </div>
+          ) : signalPoints.some(point => point.wealth !== null || point.confidence !== null) ? (
+            <>
+              <div className="mb-3 flex flex-wrap items-center gap-4 text-[12px] text-muted">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="status-dot bg-accent" />
+                  Hype score
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="status-dot bg-muted" />
+                  RSI
+                </span>
+              </div>
+              <TrendChart data={signalPoints} />
+            </>
           ) : (
-            <div className="flex min-h-64 items-center justify-center rounded-2xl border border-dashed border-white/15 p-6 text-center text-sm text-slate-400">No stock intelligence is available yet. Refresh the briefing after the market-data service is ready.</div>
+            <div className="flex h-[300px] items-center justify-center rounded-[8px] border border-dashed border-hairline p-6 text-center text-[13px] text-muted">
+              No stock intelligence is available yet. Refresh the briefing after the market-data service is ready.
+            </div>
           )}
         </SectionCard>
 
-        <SectionCard title="Sector mix" subtitle="Distribution of the live featured symbols by sector.">
+        <SectionCard title="Sector mix" subtitle="Distribution of featured symbols by sector">
           {loading ? (
-            <div className="animate-pulse rounded-2xl border border-white/10 bg-white/[0.03] p-6 text-slate-300">Preparing sector breakdown...</div>
+            <div className="flex h-[300px] items-center justify-center rounded-[8px] border border-hairline bg-raised/40 text-[13px] text-muted">
+              Preparing sector breakdown
+            </div>
           ) : sectorAllocation.length ? (
-            <>
-              <AllocationChart data={sectorAllocation} />
-              <div className="mt-2 space-y-3">
-                {sectorAllocation.map((item) => (
-                  <div key={item.name} className="elevate-hover rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3">
-                    <div className="flex items-center gap-3">
-                      <span className="h-3 w-3 rounded-full" style={{ backgroundColor: item.color }} />
-                      <span className="text-sm text-slate-300">{item.name}</span>
-                    </div>
-                    <span className="text-sm font-semibold text-white">{item.value}%</span>
+            <div className="space-y-4">
+              {sectorAllocation.map((item) => (
+                <div key={item.name} className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-3 text-[13px]">
+                    <span className="flex items-center gap-2 text-secondary">
+                      <span className="status-dot" style={{ backgroundColor: item.color }} />
+                      <span className="truncate">{item.name}</span>
+                    </span>
+                    <span className="font-mono text-[12px] text-primary tabular-nums">{item.value}%</span>
                   </div>
-                ))}
-              </div>
-            </>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-raised">
+                    <div
+                      className="h-full rounded-full"
+                      style={{ width: `${Math.max(item.value, 4)}%`, backgroundColor: item.color }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
           ) : (
-            <div className="flex min-h-64 items-center justify-center rounded-2xl border border-dashed border-white/15 p-6 text-center text-sm text-slate-400">Sector distribution will appear when supported stock metadata is available.</div>
+            <div className="flex h-[300px] items-center justify-center rounded-[8px] border border-dashed border-hairline p-6 text-center text-[13px] text-muted">
+              Sector distribution appears once supported stock metadata is available.
+            </div>
           )}
         </SectionCard>
       </div>
 
-      <div className="mt-6 grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
+      <div className="grid gap-6 xl:grid-cols-[1.15fr_0.85fr]">
         <SectionCard
-          title="Intelligence modules"
-          subtitle="Each live card is generated from the current stock-level market and news document."
+          title="Watchlist notes"
+          subtitle="Structured takeaways generated from each stock's market and news record"
         >
-          <div className="grid gap-4 md:grid-cols-3">
-            {spotlightCards.length ? spotlightCards.map((card) => (
-              <div
-                key={`${card.symbol}-${card.companyName}`}
-                className={`elevate-hover rounded-[26px] border border-white/10 bg-gradient-to-b ${card.accent} p-5`}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="rounded-full bg-white/10 px-3 py-1 text-xs uppercase tracking-[0.22em] text-slate-200">
-                    {card.tag}
-                  </span>
-                  <Sparkles className="h-4 w-4 text-slate-300" />
+          {spotlightCards.length ? (
+            <div className="grid gap-4 md:grid-cols-3">
+              {spotlightCards.map((card) => (
+                <div
+                  key={`${card.symbol}-${card.companyName}`}
+                  className="elevate-hover flex flex-col justify-between rounded-[10px] border border-hairline bg-sidebar p-4"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="ticker-chip">
+                        <span
+                          className={`status-dot ${
+                            card.trend === 'Bullish'
+                              ? 'bg-positive'
+                              : card.trend === 'Bearish'
+                                ? 'bg-negative'
+                                : 'bg-muted'
+                          }`}
+                        />
+                        {card.symbol}
+                      </span>
+                      <span className="text-[11px] text-muted">{card.tag}</span>
+                    </div>
+                    <p className="mt-3 text-[13px] font-medium text-primary">{card.companyName}</p>
+                    <p className="mt-2 line-clamp-4 text-[13px] leading-5 text-secondary">{card.text}</p>
+                  </div>
+                  <Link
+                    to={`/stocks/${encodeURIComponent(card.symbol)}`}
+                    className="mt-4 inline-flex items-center gap-1.5 text-[13px] font-medium text-accent transition-colors duration-150 hover:opacity-80"
+                  >
+                    Open analysis
+                    <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  </Link>
                 </div>
-                <h3 className="mt-6 font-display text-xl text-white">{card.symbol}</h3>
-                <p className="mt-2 text-sm text-slate-300">{card.companyName}</p>
-                <p className="mt-3 text-sm leading-7 text-slate-300">{card.text}</p>
-                <Link to={`/stocks/${encodeURIComponent(card.symbol)}`} className="mt-6 inline-flex items-center gap-2 text-sm font-medium text-cyan">
-                  Explore module <ArrowRight className="h-4 w-4" />
-                </Link>
-              </div>
-            )) : <div className="rounded-2xl border border-dashed border-white/15 p-6 text-sm text-slate-400">No featured intelligence cards are available yet.</div>}
-          </div>
+              ))}
+            </div>
+          ) : (
+            <div className="rounded-[8px] border border-dashed border-hairline p-6 text-[13px] text-muted">
+              No featured intelligence cards are available yet.
+            </div>
+          )}
         </SectionCard>
 
         <SectionCard
-          title="AI feed"
-          subtitle="Recent top headlines and the matching recommendation pulled from each stock intelligence record."
+          title="Recent headlines"
+          subtitle="Top dated headlines matched with each stock recommendation"
         >
-          <div className="space-y-4">
-            {insightFeed.length ? insightFeed.map((item) => (
-              <div key={item.key} className="elevate-hover rounded-[24px] border border-white/10 bg-white/[0.03] p-4">
-                <div className="flex items-start justify-between gap-4">
-                  <div>
-                    <h3 className="font-semibold text-white">{item.symbol}: {item.title}</h3>
-                    <p className="mt-2 text-sm leading-6 text-slate-400">{item.summary}</p>
+          {insightFeed.length ? (
+            <div className="divide-y divide-hairline">
+              {insightFeed.map((item) => (
+                <div key={item.key} className="py-3.5 first:pt-0 last:pb-0">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="ticker-chip text-[11px]">
+                          <span className={`status-dot ${sentimentDotColor(item.severity)}`} />
+                          {item.symbol}
+                        </span>
+                        <span className="text-[12px] text-muted">{item.severity}</span>
+                      </div>
+                      <h4 className="mt-2 text-[14px] font-medium leading-5 text-primary">{item.title}</h4>
+                      <p className="mt-1 line-clamp-2 text-[13px] leading-5 text-secondary">{item.summary}</p>
+                    </div>
                   </div>
-                  <span className="rounded-full bg-white/8 px-3 py-1 text-xs text-slate-300">
-                    {item.severity}
-                  </span>
                 </div>
-              </div>
-            )) : <div className="rounded-2xl border border-dashed border-white/15 p-6 text-sm text-slate-400">No recent headline context is available. This page will keep the last verified data separate from empty results.</div>}
-          </div>
+              ))}
+            </div>
+          ) : (
+            <div className="rounded-[8px] border border-dashed border-hairline p-6 text-[13px] text-muted">
+              No recent headline context is available. Verified market data remains separate from empty news results.
+            </div>
+          )}
         </SectionCard>
       </div>
     </div>

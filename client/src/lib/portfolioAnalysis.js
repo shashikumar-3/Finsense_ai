@@ -3,16 +3,22 @@ export const DEFAULT_SECTOR_CONCENTRATION_THRESHOLD = 0.40
 export const DEFAULT_SECTOR_METADATA_MAX_AGE_MS = 30 * 60 * 1000
 
 const UNKNOWN_SECTOR = 'Unknown'
+const canonicalSymbol = (value) => String(value || '').trim().toUpperCase().replace(/^NSE:/, '').replace(/\.NS$/, '')
 
 function finiteNumber(value) {
+  if (value === null || value === undefined || value === '') return null
   const number = typeof value === 'number' ? value : Number(value)
   return Number.isFinite(number) ? number : null
 }
 
-function normalizedSector(value) {
+export function normalizeSectorName(value) {
   const sector = String(value || '').trim()
-  return sector && !/^unknown|unclassified|n\/a$/i.test(sector) ? sector : UNKNOWN_SECTOR
+  if (!sector || /^(unknown|unclassified|n\/a|none)$/i.test(sector)) return null
+  const aliases = { 'information technology': 'Technology', technology: 'Technology', financials: 'Financial Services', 'financial services': 'Financial Services', 'health care': 'Healthcare', healthcare: 'Healthcare', 'communication services': 'Communication Services', 'consumer cyclical': 'Consumer Cyclical', 'consumer defensive': 'Consumer Defensive', 'basic materials': 'Basic Materials' }
+  return aliases[sector.toLowerCase()] || sector
 }
+
+const normalizedSector = (value) => normalizeSectorName(value) || UNKNOWN_SECTOR
 
 export function buildPortfolioAnalysis(summary, metadataBySymbol = {}, options = {}) {
   const stockThreshold = finiteNumber(options.stockConcentrationThreshold) ?? DEFAULT_STOCK_CONCENTRATION_THRESHOLD
@@ -47,7 +53,7 @@ export function buildPortfolioAnalysis(summary, metadataBySymbol = {}, options =
   const stockAllocations = valuedRows
     .map((row) => {
       const percentage = (row.marketValue / totalValue) * 100
-      const metadata = metadataBySymbol[row.symbol] || {}
+      const metadata = metadataBySymbol[canonicalSymbol(row.symbol)] || metadataBySymbol[row.symbol] || {}
       return {
         symbol: row.symbol,
         companyName: metadata.companyName || metadata.company_name || row.quote?.name || row.symbol,
@@ -61,12 +67,14 @@ export function buildPortfolioAnalysis(summary, metadataBySymbol = {}, options =
   const sectors = new Map()
   let knownSectors = 0
   for (const row of valuedRows) {
-    const metadata = metadataBySymbol[row.symbol] || {}
+    const metadata = metadataBySymbol[canonicalSymbol(row.symbol)] || metadataBySymbol[row.symbol] || {}
     const metadataTimestamp = new Date(metadata.updatedAt || '').getTime()
     const metadataFresh = Number.isFinite(metadataTimestamp) && now - metadataTimestamp <= metadataMaxAgeMs
-    const sector = metadataFresh ? normalizedSector(metadata.sector || metadata.market?.sector) : UNKNOWN_SECTOR
-    if (sector !== UNKNOWN_SECTOR) knownSectors += 1
-    const current = sectors.get(sector) || { name: sector, marketValue: 0, percentage: 0, holdings: 0, known: sector !== UNKNOWN_SECTOR }
+    const metadataUnavailable = ['temporarily_unavailable', 'stale', 'unavailable'].includes(metadata.status)
+    const sector = metadataUnavailable || !metadataFresh ? 'Metadata unavailable' : metadata.status !== 'unknown' ? normalizedSector(metadata.sector || metadata.market?.sector) : UNKNOWN_SECTOR
+    const known = sector !== UNKNOWN_SECTOR && sector !== 'Metadata unavailable'
+    if (known) knownSectors += 1
+    const current = sectors.get(sector) || { name: sector, marketValue: 0, percentage: 0, holdings: 0, known }
     current.marketValue += row.marketValue
     current.holdings += 1
     sectors.set(sector, current)
@@ -97,7 +105,7 @@ export function buildPortfolioAnalysis(summary, metadataBySymbol = {}, options =
     stockAllocations,
     sectorAllocations,
     largestStock: stockAllocations[0] || null,
-    largestSector: sectorAllocations[0] || null,
+    largestSector: sectorAllocations.find(item => item.known) || null,
     stockWarnings,
     sectorWarnings,
     hhi: stockAllocations.reduce((total, item) => total + ((item.percentage / 100) ** 2) * 10000, 0),

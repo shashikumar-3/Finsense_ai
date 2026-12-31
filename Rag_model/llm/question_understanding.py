@@ -175,7 +175,15 @@ def _split_independent_questions(text: str) -> tuple[str, ...]:
         for part in parts
         if part and part.strip(" \t\r\n?.!;")
     )
-    return cleaned
+    # Evidence/style instructions qualify the preceding question; they are
+    # not independent research intents requiring another model invocation.
+    merged = []
+    for part in cleaned:
+        if merged and re.match(r'^(?:separate|distinguish|cite|include sources|explain assumptions|use only)\b', part, re.I):
+            merged[-1] += '. ' + part
+        else:
+            merged.append(part)
+    return tuple(merged)
 
 
 def _is_obviously_off_topic(text: str) -> bool:

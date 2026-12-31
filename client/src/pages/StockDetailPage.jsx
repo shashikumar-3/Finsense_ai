@@ -1,10 +1,12 @@
 import { ArrowLeft, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
+import { useAuth } from '../context/AuthContext'
+import { useConversationHistory } from '../lib/conversationHistory'
 import { fetchAgentResponse } from '../api/agentApi'
 import { fetchStockIntelligence } from '../api/intelligenceApi'
 import { fetchStock, fetchStockChart } from '../api/stocksApi'
-import { isCurrentNews, needsNewsRefresh, newsDisplayState } from '../lib/newsFreshness'
+import { needsNewsRefresh, newsDisplayState } from '../lib/newsFreshness'
 import StockCandlestickChart from '../components/stock/StockCandlestickChart'
 import StockLineChart from '../components/stock/StockLineChart'
 import {
@@ -96,15 +98,21 @@ function formatAnalystAnswer(answer) {
 export function AnalystResponse({ content }) {
   const lines = formatAnalystAnswer(content).split('\n')
   const sectionTitles = /^(answer|current snapshot|current performance|company-document context|dated company-document evidence|evidence coverage|executive conclusion|financial results|fundamental (view|context|evidence)|technical (view|context|evidence)|news( and hype| and sentiment)?|hype( and attention)?|scenario (sensitivity|analysis)|short-term view|bullish evidence|bearish evidence|hypothetical price levels|confirmation signals|main risks|other factors|prioritised evidence|(?:historical )?[\w-]+ outlook|historical [\w-]+(?: [\w-]+)? (cagr|return|performance)|risks?( and limitations)?|overall (view|assessment|perspective)|interpretation|what to check|data limitations|suggested next step|comparison)/i
-  return <div className="mt-2 space-y-2 text-sm leading-7 text-white">
-    {lines.map((rawLine, index) => {
-      const line = rawLine.trim()
-      if (!line) return <div key={`gap-${index}`} className="h-1" />
-      if (sectionTitles.test(line.replace(/:$/, ''))) return <h3 key={index} className="pt-2 text-sm font-semibold text-cyan">{line.replace(/:$/, '')}</h3>
-      if (/^(?:[-•]|\d+\.)\s+/.test(line)) return <p key={index} className="pl-3 text-slate-100">{line}</p>
-      return <p key={index} className="text-slate-100">{line}</p>
-    })}
-  </div>
+  return (
+    <div className="mt-2 space-y-2 text-[14px] leading-6 text-primary">
+      {lines.map((rawLine, index) => {
+        const line = rawLine.trim()
+        if (!line) return <div key={`gap-${index}`} className="h-1" />
+        if (sectionTitles.test(line.replace(/:$/, ''))) {
+          return <h3 key={index} className="pt-2 text-[13px] font-medium text-accent">{line.replace(/:$/, '')}</h3>
+        }
+        if (/^(?:[-•]|\d+\.)\s+/.test(line)) {
+          return <p key={index} className="pl-3 text-secondary">{line}</p>
+        }
+        return <p key={index} className="text-secondary">{line}</p>
+      })}
+    </div>
+  )
 }
 
 const QUICK_QUESTIONS = [
@@ -131,7 +139,10 @@ function StockDetailPage() {
   const [intelligenceStatus, setIntelligenceStatus] = useState('')
   const [agentQuestion, setAgentQuestion] = useState('')
   const [agentResponse, setAgentResponse] = useState(null)
-  const [agentMessages, setAgentMessages] = useState([])
+  const { user } = useAuth()
+  const [agentMessages, setAgentMessages] = useConversationHistory(user?.id, symbol)
+  const [partialAnswer, setPartialAnswer] = useState('')
+  const [agentStage, setAgentStage] = useState('Preparing evidence')
   const [agentLoading, setAgentLoading] = useState(false)
   const [agentError, setAgentError] = useState('')
   const [chartRange, setChartRange] = useState('1m')
@@ -203,7 +214,6 @@ function StockDetailPage() {
     [symbol],
   )
 
-  // Cache-first intelligence loading: show cached instantly, fetch fresh only if missing
   useEffect(() => {
     intelligenceAbortRef.current = false
     async function bootstrap() {
@@ -286,7 +296,7 @@ function StockDetailPage() {
 
   async function handleAskAnalyst(event) {
     event?.preventDefault()
-    if (agentLoading) return
+    if (agentLoading || agentAbortRef.current) return
     const question = agentQuestion.trim()
     if (!question) { setAgentError('Enter a question for the AI analyst.'); return }
 
@@ -297,12 +307,20 @@ function StockDetailPage() {
     agentAbortRef.current = controller
 
     try {
+      setPartialAnswer('')
+      setAgentStage('Preparing evidence')
       setAgentLoading(true)
       setAgentError('')
       const result = await fetchAgentResponse(symbol, question, {
         fast: false,
         history: agentMessages.map(({ role, content }) => ({ role, content })),
         signal: controller.signal,
+        onEvent: event => {
+          if (controller.signal.aborted) return
+          if (event.type === 'delta') setPartialAnswer(previous => previous + event.text)
+          if (event.type === 'reset') setPartialAnswer('')
+          if (event.type === 'progress') setAgentStage(event.stage.replaceAll('_', ' '))
+        },
       })
       const answer = formatAnalystAnswer(result?.answer)
       if (!answer) {
@@ -349,78 +367,117 @@ function StockDetailPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <Link to="/stocks" className="btn-secondary inline-flex items-center gap-2 !px-4 !py-2">
-          <ArrowLeft className="h-4 w-4" />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Link to="/stocks" className="btn-secondary inline-flex items-center gap-2">
+          <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.5} />
           Back to stocks
         </Link>
-        <button onClick={() => loadStockData({ silent: true })} className="btn-secondary inline-flex items-center gap-2 !px-4 !py-2" disabled={refreshing}>
-          <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+        <button onClick={() => loadStockData({ silent: true })} className="btn-secondary inline-flex items-center gap-2" disabled={refreshing}>
+          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} strokeWidth={1.5} />
           Refresh
         </button>
       </div>
 
-      {error ? <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200">{error}</div> : null}
+      {error ? (
+        <div role="alert" className="rounded-[10px] border border-negative/25 bg-negative/10 px-4 py-3 text-[13px] text-negative">
+          {error}
+        </div>
+      ) : null}
 
-      {/* Quote */}
-      <section className="glass-panel rounded-[30px] p-6 md:p-8">
-        <div className="flex flex-wrap items-start justify-between gap-6">
+      {/* Quote header */}
+      <section className="glass-panel p-5 md:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <p className="text-xs uppercase tracking-[0.2em] text-slate-400">{quote?.exchange || 'NSE'}</p>
-            <h1 className="mt-2 text-3xl font-semibold text-white md:text-4xl">{shortSymbolLabel(symbol)}</h1>
-            <p className="mt-2 text-slate-300">{quote?.name || shortSymbolLabel(symbol)}</p>
+            <div className="flex items-center gap-2">
+              <span className="ticker-chip text-[11px]">{quote?.exchange || 'NSE'}</span>
+              <span className="text-[12px] text-muted">Equity quote</span>
+            </div>
+            <h1 className="mt-2 font-mono text-[28px] font-medium leading-tight tracking-[-0.02em] text-primary md:text-[34px]">
+              {shortSymbolLabel(symbol)}
+            </h1>
+            <p className="mt-1 text-[14px] text-secondary">{quote?.name || shortSymbolLabel(symbol)}</p>
           </div>
-          <div className="rounded-2xl border border-cyan/20 bg-cyan/10 px-4 py-3">
-            <p className="text-xs uppercase tracking-[0.2em] text-cyan">Last update</p>
-            <p className="mt-2 text-sm font-medium text-white">{formatTime(quote?.timestamp)}</p>
+          <div className="rounded-[8px] border border-hairline bg-sidebar px-3.5 py-2.5 text-right">
+            <p className="text-[11px] text-muted">Last update</p>
+            <p className="mt-0.5 font-mono text-[13px] font-medium text-primary tabular-nums">
+              {formatTime(quote?.timestamp)}
+            </p>
           </div>
         </div>
-        <div className="mt-6 flex flex-wrap items-end gap-4">
-          <p className="text-4xl font-semibold text-white">{formatCurrency(quote?.price, quote?.currency)}</p>
-          <div className={`pb-1 text-sm font-semibold ${changeClass}`}>
+
+        <div className="mt-5 flex flex-wrap items-baseline gap-3">
+          <p className="font-mono text-[32px] font-medium leading-none tracking-[-0.02em] text-primary tabular-nums">
+            {formatCurrency(quote?.price, quote?.currency)}
+          </p>
+          <p className={`font-mono text-[14px] font-medium tabular-nums ${changeClass}`}>
             {formatCurrency(quote?.change, quote?.currency)} ({formatPercent(quote?.changePercent)})
-          </div>
+          </p>
         </div>
-        <div className="mt-6 grid gap-3 md:grid-cols-2 xl:grid-cols-5">
-          {[['Open', quote?.open], ['Day High', quote?.high], ['Day Low', quote?.low], ['Prev Close', quote?.previousClose]].map(([label, val]) => (
-            <div key={label} className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
-              <p className="text-xs uppercase tracking-[0.2em] text-slate-400">{label}</p>
-              <p className="mt-2 font-semibold text-white">{formatCurrency(val, quote?.currency)}</p>
+
+        <div className="mt-6 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
+          {[
+            ['Open', formatCurrency(quote?.open, quote?.currency)],
+            ['Day High', formatCurrency(quote?.high, quote?.currency)],
+            ['Day Low', formatCurrency(quote?.low, quote?.currency)],
+            ['Prev Close', formatCurrency(quote?.previousClose, quote?.currency)],
+            ['Volume', formatNumber(quote?.volume, 0)],
+          ].map(([label, val]) => (
+            <div key={label} className="rounded-[8px] border border-hairline bg-sidebar p-3.5">
+              <p className="text-[12px] text-muted">{label}</p>
+              <p className="mt-1.5 font-mono text-[15px] font-medium text-primary tabular-nums">{val}</p>
             </div>
           ))}
-          <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
-            <p className="text-xs uppercase tracking-[0.2em] text-slate-400">Volume</p>
-            <p className="mt-2 font-semibold text-white">{formatNumber(quote?.volume, 0)}</p>
-          </div>
         </div>
       </section>
 
-      {/* Chart */}
-      <section className="glass-panel rounded-[30px] p-5 md:p-7">
-        <div className="mb-5 flex flex-wrap items-start justify-between gap-4">
+      {/* Price chart */}
+      <section className="glass-panel p-5 md:p-6">
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
           <div>
-            <p className="text-xs uppercase tracking-[0.2em] text-cyan">Chart</p>
-            <h2 className="mt-2 text-2xl font-semibold text-white">In-app market chart</h2>
-            <p className="mt-2 text-sm text-slate-300">The chart stays inside the app. Use the controls inside the chart for time ranges or open the terminal.</p>
+            <h2 className="text-[16px] font-medium text-primary">In-app market chart</h2>
+            <p className="mt-1 text-[13px] text-muted">
+              Switch chart style or time range below, or open the external terminal.
+            </p>
           </div>
-          <div className="inline-flex rounded-[24px] border border-emerald-400/15 bg-emerald-950/25 p-1.5">
+          <div className="inline-flex rounded-[8px] border border-hairline bg-sidebar p-1">
             {CHART_TYPES.map((type) => (
-              <button key={type} onClick={() => setChartType(type)}
-                className={`rounded-[18px] px-4 py-2 text-sm font-medium capitalize transition ${chartType === type ? 'bg-emerald-400/18 text-emerald-200 ring-1 ring-inset ring-emerald-300/30' : 'text-slate-300 hover:text-white'}`}>
+              <button
+                key={type}
+                type="button"
+                onClick={() => setChartType(type)}
+                className={`rounded-[6px] px-3 py-1.5 text-[13px] font-medium capitalize transition-colors duration-150 ${
+                  chartType === type
+                    ? 'bg-raised text-primary'
+                    : 'text-muted hover:text-primary'
+                }`}
+              >
                 {type === 'candles' ? 'Candlestick' : 'Line'}
               </button>
             ))}
           </div>
         </div>
-        <div className="mb-5 grid gap-3 md:grid-cols-3">
-          <div className="rounded-2xl border border-white/10 bg-slate-950/35 p-4"><p className="text-xs uppercase tracking-[0.2em] text-slate-400">Range High</p><p className="mt-2 font-semibold text-white">{formatCurrency(chartSummary.rangeHigh, quote?.currency)}</p></div>
-          <div className="rounded-2xl border border-white/10 bg-slate-950/35 p-4"><p className="text-xs uppercase tracking-[0.2em] text-slate-400">Range Low</p><p className="mt-2 font-semibold text-white">{formatCurrency(chartSummary.rangeLow, quote?.currency)}</p></div>
-          <div className="rounded-2xl border border-white/10 bg-slate-950/35 p-4"><p className="text-xs uppercase tracking-[0.2em] text-slate-400">Range Volume</p><p className="mt-2 font-semibold text-white">{formatNumber(chartSummary.rangeVolume, 0)}</p></div>
+
+        <div className="mb-4 grid gap-3 sm:grid-cols-3">
+          {[
+            ['Range High', formatCurrency(chartSummary.rangeHigh, quote?.currency)],
+            ['Range Low', formatCurrency(chartSummary.rangeLow, quote?.currency)],
+            ['Range Volume', formatNumber(chartSummary.rangeVolume, 0)],
+          ].map(([label, value]) => (
+            <div key={label} className="rounded-[8px] border border-hairline bg-sidebar px-3.5 py-2.5">
+              <p className="text-[12px] text-muted">{label}</p>
+              <p className="mt-1 font-mono text-[14px] font-medium text-primary tabular-nums">{value}</p>
+            </div>
+          ))}
         </div>
+
         {loading ? (
-          <div className="animate-pulse rounded-2xl border border-white/10 bg-white/[0.03] p-6 text-slate-300">Loading chart...</div>
+          <div className="flex h-[320px] items-center justify-center rounded-[10px] border border-hairline bg-sidebar text-[13px] text-muted">
+            Loading chart
+          </div>
         ) : !displayChartPoints.length ? (
-          <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-6 text-slate-300">No chart data available for this stock right now.</div>
+          <div className="flex h-[240px] items-center justify-center rounded-[10px] border border-dashed border-hairline bg-sidebar text-[13px] text-muted">
+            No chart data available for this stock right now.
+          </div>
         ) : chartType === 'candles' ? (
           <StockCandlestickChart points={displayChartPoints} rangeOptions={RANGE_OPTIONS} activeRange={chartRange} onRangeChange={setChartRange} terminalUrl={terminalUrl} />
         ) : (
@@ -429,79 +486,102 @@ function StockDetailPage() {
       </section>
 
       {/* Unified analysis */}
-      <section className="glass-panel rounded-[30px] p-5 md:p-7">
+      <section className="glass-panel p-5 md:p-6">
         <div className="mb-5 flex flex-wrap items-start justify-between gap-4">
           <div>
-            <p className="text-xs uppercase tracking-[0.2em] text-cyan">Intelligence</p>
-            <h2 className="mt-2 text-2xl font-semibold text-white">Unified analysis</h2>
-            <p className="mt-2 text-sm text-slate-300">Combined recommendation built from the market engine and recent news pipeline.</p>
+            <h2 className="text-[16px] font-medium text-primary">Unified analysis</h2>
+            <p className="mt-1 text-[13px] text-muted">
+              Combined recommendation built from the market engine and recent news pipeline.
+            </p>
             {intelligenceStatus ? (
-              <p className="mt-2 flex items-center gap-1.5 text-xs text-cyan/70">
-                <span className="inline-block h-1.5 w-1.5 animate-ping rounded-full bg-cyan/60" />
+              <p className="mt-2 inline-flex items-center gap-2 text-[12px] text-muted">
+                <span className="status-dot bg-accent" />
                 {intelligenceStatus}
               </p>
             ) : null}
           </div>
           <button
             onClick={() => loadIntelligence({ refresh: true })}
-            className="btn-secondary inline-flex items-center gap-2 !px-4 !py-2"
+            className="btn-secondary inline-flex items-center gap-2"
             disabled={intelligenceRefreshing || intelligenceLoading}
           >
-            <RefreshCw className={`h-4 w-4 ${intelligenceRefreshing ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-3.5 w-3.5 ${intelligenceRefreshing ? 'animate-spin' : ''}`} strokeWidth={1.5} />
             Refresh analysis
           </button>
         </div>
 
         {intelligenceLoading ? (
           <div className="space-y-3">
-            <div className="animate-pulse rounded-2xl border border-white/10 bg-white/[0.03] p-6 text-slate-300">{intelligenceStatus || 'Loading unified analysis...'}</div>
-            <div className="animate-pulse grid gap-4 lg:grid-cols-3">
-              {[0, 1, 2].map((i) => <div key={i} className="h-24 rounded-2xl border border-white/10 bg-white/[0.02]" />)}
+            <div className="rounded-[8px] border border-hairline bg-sidebar p-5 text-[13px] text-muted">
+              {intelligenceStatus || 'Loading unified analysis'}
+            </div>
+            <div className="grid gap-3 lg:grid-cols-3">
+              {[0, 1, 2].map((i) => <div key={i} className="h-24 rounded-[8px] border border-hairline bg-sidebar" />)}
             </div>
           </div>
         ) : !intelligence ? (
-          <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-6 text-slate-300">
+          <div className="rounded-[8px] border border-dashed border-hairline bg-sidebar p-5 text-[13px] text-secondary">
             No intelligence available for this stock right now.{' '}
-            <button onClick={() => loadIntelligence({ refresh: true })} className="ml-1 underline underline-offset-2 hover:text-white">Try fetching now.</button>
+            <button onClick={() => loadIntelligence({ refresh: true })} className="ml-1 font-medium text-accent underline underline-offset-2 hover:opacity-80">
+              Try fetching now
+            </button>
           </div>
         ) : (
           <div className="space-y-5">
-            <div className="rounded-[26px] border border-cyan/20 bg-cyan/10 p-5">
-              <p className="text-xs uppercase tracking-[0.2em] text-cyan">Recommendation</p>
-              <p className="mt-3 text-lg font-semibold text-white">{intelligence.analysis?.recommendation}</p>
+            <div className="rounded-[10px] border border-hairline border-l-2 border-l-accent bg-sidebar p-4">
+              <p className="text-[12px] font-medium text-muted">Recommendation</p>
+              <p className="mt-1.5 text-[15px] font-medium leading-6 text-primary">
+                {intelligence.analysis?.recommendation}
+              </p>
             </div>
 
             <div className="grid gap-4 lg:grid-cols-3">
-              <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
-                <p className="text-xs uppercase tracking-[0.2em] text-slate-400">Trend</p>
-                <p className="mt-2 text-2xl font-semibold text-white">{intelligence.market?.trend || '--'}</p>
-                <p className="mt-2 text-sm text-slate-400">RSI {intelligence.market?.rsi?.toFixed?.(2) || '--'}</p>
+              <div className="rounded-[10px] border border-hairline bg-sidebar p-4">
+                <p className="text-[12px] text-muted">Trend</p>
+                <p className="mt-2 font-mono text-[22px] font-medium text-primary">
+                  {intelligence.market?.trend || '--'}
+                </p>
+                <p className="mt-1 font-mono text-[12px] text-muted tabular-nums">
+                  RSI {intelligence.market?.rsi?.toFixed?.(2) || '--'}
+                </p>
               </div>
-              <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
-                <p className="text-xs uppercase tracking-[0.2em] text-slate-400">Sentiment</p>
-                <p className="mt-2 text-2xl font-semibold text-white">{newsDisplayState(intelligence.news) !== 'unavailable' ? intelligence.news?.overall_sentiment || '--' : 'Unavailable'}</p>
-                <p className="mt-2 text-sm text-slate-400">{newsDisplayState(intelligence.news) === 'historical' ? 'Historical coverage; not a current catalyst.' : newsDisplayState(intelligence.news) === 'current' ? `Hype ${Math.round((intelligence.news?.hype_score || 0) * 100)}/100` : 'Recent news is unavailable.'}</p>
+              <div className="rounded-[10px] border border-hairline bg-sidebar p-4">
+                <p className="text-[12px] text-muted">Sentiment</p>
+                <p className="mt-2 font-mono text-[22px] font-medium text-primary">
+                  {newsDisplayState(intelligence.news) !== 'unavailable' ? intelligence.news?.overall_sentiment || '--' : 'Unavailable'}
+                </p>
+                <p className="mt-1 text-[12px] text-muted">
+                  {newsDisplayState(intelligence.news) === 'historical'
+                    ? 'Historical coverage; not a current catalyst'
+                    : newsDisplayState(intelligence.news) === 'current'
+                      ? `Hype ${Math.round((intelligence.news?.hype_score || 0) * 100)}/100`
+                      : 'Recent news is unavailable'}
+                </p>
               </div>
-              <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
-                <p className="text-xs uppercase tracking-[0.2em] text-slate-400">News coverage</p>
-                <p className="mt-2 text-2xl font-semibold text-white">{newsDisplayState(intelligence.news) !== 'unavailable' ? intelligence.news?.news_frequency_count ?? 0 : '--'}</p>
-                <p className="mt-2 text-sm text-slate-400">{intelligence.news?.provider || 'No provider'} · {newsDisplayState(intelligence.news)}</p>
+              <div className="rounded-[10px] border border-hairline bg-sidebar p-4">
+                <p className="text-[12px] text-muted">News coverage</p>
+                <p className="mt-2 font-mono text-[22px] font-medium text-primary tabular-nums">
+                  {newsDisplayState(intelligence.news) !== 'unavailable' ? intelligence.news?.news_frequency_count ?? 0 : '--'}
+                </p>
+                <p className="mt-1 text-[12px] text-muted">
+                  {intelligence.news?.provider || 'No provider'} · {newsDisplayState(intelligence.news)}
+                </p>
               </div>
             </div>
 
             <div className="grid gap-4 lg:grid-cols-2">
-              <div className="rounded-[24px] border border-white/10 bg-slate-950/35 p-5">
-                <p className="text-xs uppercase tracking-[0.2em] text-slate-400">Market summary</p>
+              <div className="rounded-[10px] border border-hairline bg-sidebar p-4">
+                <p className="text-[13px] font-medium text-primary">Market summary</p>
                 {marketSummary?.is_valid ? (
-                  <div className="mt-4 space-y-4">
+                  <div className="mt-3 space-y-4">
                     {[['Overview', marketSummary.overview], ['Trend signals', marketSummary.trend_signals], ['Indicator snapshot', marketSummary.indicator_snapshot]].filter(([, items]) => items?.length).map(([title, items]) => (
                       <div key={title}>
-                        <p className="text-xs uppercase tracking-[0.16em] text-cyan">{title}</p>
-                        <div className="mt-2 grid gap-2">
+                        <p className="mb-1.5 text-[12px] font-medium text-muted">{title}</p>
+                        <div className="divide-y divide-hairline rounded-[8px] border border-hairline bg-card">
                           {items.map((item) => (
-                            <div key={item.label} className="flex items-center justify-between gap-4 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3">
-                              <span className="text-sm text-slate-400">{item.label}</span>
-                              <span className="text-sm font-medium text-white">{formatStructuredValue(item.value)}</span>
+                            <div key={item.label} className="flex items-center justify-between gap-4 px-3.5 py-2.5 text-[13px]">
+                              <span className="text-secondary">{item.label}</span>
+                              <span className="font-mono font-medium text-primary tabular-nums">{formatStructuredValue(item.value)}</span>
                             </div>
                           ))}
                         </div>
@@ -509,21 +589,22 @@ function StockDetailPage() {
                     ))}
                   </div>
                 ) : (
-                  <p className="mt-3 text-sm leading-7 text-slate-300">{intelligence.analysis?.market_summary}</p>
+                  <p className="mt-2 text-[13px] leading-6 text-secondary">{intelligence.analysis?.market_summary}</p>
                 )}
               </div>
-              <div className="rounded-[24px] border border-white/10 bg-slate-950/35 p-5">
-                <p className="text-xs uppercase tracking-[0.2em] text-slate-400">News summary</p>
+
+              <div className="rounded-[10px] border border-hairline bg-sidebar p-4">
+                <p className="text-[13px] font-medium text-primary">News summary</p>
                 {structuredNewsSummary?.is_valid ? (
-                  <div className="mt-4 space-y-4">
+                  <div className="mt-3 space-y-4">
                     {[['Sentiment breakdown', structuredNewsSummary.sentiment_breakdown], ['Coverage', structuredNewsSummary.coverage]].map(([title, items]) => (
                       <div key={title}>
-                        <p className="text-xs uppercase tracking-[0.16em] text-cyan">{title}</p>
-                        <div className="mt-2 grid gap-2">
+                        <p className="mb-1.5 text-[12px] font-medium text-muted">{title}</p>
+                        <div className="divide-y divide-hairline rounded-[8px] border border-hairline bg-card">
                           {items.map((item) => (
-                            <div key={item.label} className="flex items-center justify-between gap-4 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3">
-                              <span className="text-sm text-slate-400">{item.label}</span>
-                              <span className="text-sm font-medium text-white">{formatStructuredValue(item.value)}</span>
+                            <div key={item.label} className="flex items-center justify-between gap-4 px-3.5 py-2.5 text-[13px]">
+                              <span className="text-secondary">{item.label}</span>
+                              <span className="font-mono font-medium text-primary tabular-nums">{formatStructuredValue(item.value)}</span>
                             </div>
                           ))}
                         </div>
@@ -531,22 +612,29 @@ function StockDetailPage() {
                     ))}
                   </div>
                 ) : (
-                  <p className="mt-3 text-sm leading-7 text-slate-300">{intelligence.analysis?.news_summary}</p>
+                  <p className="mt-2 text-[13px] leading-6 text-secondary">{intelligence.analysis?.news_summary}</p>
                 )}
               </div>
             </div>
 
-            <div className="rounded-[24px] border border-white/10 bg-white/[0.03] p-5">
-              <p className="text-xs uppercase tracking-[0.2em] text-slate-400">Ranked headlines</p>
-              <div className="mt-4 space-y-3">
+            <div className="rounded-[10px] border border-hairline bg-sidebar p-4">
+              <p className="text-[13px] font-medium text-primary">Ranked headlines</p>
+              <div className="mt-3 divide-y divide-hairline">
                 {(newsDisplayState(intelligence.news) !== 'unavailable' ? (intelligence.news?.top_headlines || []).slice(0, 7) : []).map((headline) => (
-                  <a key={`${headline.url}-${headline.headline}`} href={headline.url} target="_blank" rel="noreferrer"
-                    className="block rounded-2xl border border-white/10 bg-slate-950/35 p-4 transition hover:border-cyan/30 hover:bg-white/[0.04]">
+                  <a
+                    key={`${headline.url}-${headline.headline}`}
+                    href={headline.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="block py-3 transition-colors duration-150 first:pt-0 last:pb-0 hover:bg-raised/40"
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                      <p className="text-sm font-medium text-white">{headline.headline}</p>
-                      <span className="rounded-full bg-white/8 px-3 py-1 text-xs text-slate-300">{headline.sentiment || 'Unknown'}</span>
+                      <p className="text-[14px] font-medium text-primary">{headline.headline}</p>
+                      <span className="ticker-chip text-[11px]">{headline.sentiment || 'Unknown'}</span>
                     </div>
-                    <p className="mt-2 text-xs text-slate-400">{newsDisplayState(intelligence.news) === 'historical' ? 'Historical' : 'Current'} · {headline.source || 'Unknown source'} - {formatNewsDateTime(headline.published_date)}</p>
+                    <p className="mt-1 font-mono text-[12px] text-muted">
+                      {newsDisplayState(intelligence.news) === 'historical' ? 'Historical' : 'Current'} · {headline.source || 'Unknown source'} · {formatNewsDateTime(headline.published_date)}
+                    </p>
                   </a>
                 ))}
               </div>
@@ -555,22 +643,23 @@ function StockDetailPage() {
         )}
       </section>
 
-      {/* AI Analyst chatbot */}
-      <section className="glass-panel rounded-[30px] p-5 md:p-7">
-        <div className="mb-5">
-          <p className="text-xs uppercase tracking-[0.2em] text-cyan">AI Analyst</p>
-          <h2 className="mt-2 text-2xl font-semibold text-white">Ask the analyst</h2>
-          <p className="mt-2 text-sm text-slate-300">
-            Ask a focused question about {shortSymbolLabel(symbol)}. The analyst keeps the conversation grounded in this stock's available market data and news.{' '}
-            <span className="text-slate-500">Press Enter to send; Shift+Enter adds a new line.</span>
+      {/* AI Analyst */}
+      <section className="glass-panel p-5 md:p-6">
+        <div className="mb-4">
+          <h2 className="text-[16px] font-medium text-primary">Ask the analyst</h2>
+          <p className="mt-1 text-[13px] text-muted">
+            Grounded in {shortSymbolLabel(symbol)} market data and news. Press Enter to send; Shift+Enter adds a new line.
           </p>
         </div>
 
-        {/* Quick question chips */}
         <div className="mb-4 flex flex-wrap gap-2">
           {QUICK_QUESTIONS.map((q) => (
-            <button key={q} type="button" onClick={() => handleQuickQuestion(q)}
-              className="rounded-full border border-white/10 bg-white/[0.03] px-3 py-1.5 text-xs text-slate-300 transition hover:border-cyan/30 hover:bg-cyan/5 hover:text-white">
+            <button
+              key={q}
+              type="button"
+              onClick={() => handleQuickQuestion(q)}
+              className="rounded-[6px] border border-hairline bg-sidebar px-2.5 py-1.5 text-[12px] text-secondary transition-colors duration-150 hover:bg-raised hover:text-primary"
+            >
               {q}
             </button>
           ))}
@@ -581,42 +670,64 @@ function StockDetailPage() {
             value={agentQuestion}
             onChange={(event) => setAgentQuestion(event.target.value)}
             onKeyDown={handleTextareaKeyDown}
-            placeholder={`Example: Is ${shortSymbolLabel(symbol)} a short-term buy or should I wait?`}
-            className="min-h-28 w-full rounded-[24px] border border-white/10 bg-slate-950/35 px-4 py-4 text-sm text-white outline-none transition placeholder:text-slate-500 focus:border-cyan/30"
+            placeholder={`Ask about ${shortSymbolLabel(symbol)} fundamentals, risks, or scenarios`}
+            className="input-shell min-h-24 w-full resize-y px-3.5 py-3"
           />
 
           <div className="flex flex-wrap items-center gap-3">
-            <button type="submit" className="btn-primary min-w-44" disabled={agentLoading}>
+            <button type="submit" className="btn-primary min-w-36" disabled={agentLoading}>
               {agentLoading ? (
                 <span className="inline-flex items-center gap-2">
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                  Analyzing...
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" strokeWidth={1.5} />
+                  Analyzing
                 </span>
               ) : 'Ask AI analyst'}
             </button>
+            {agentMessages.length ? (
+              <button type="button" className="btn-secondary" onClick={clearAnalystConversation}>
+                Start new conversation
+              </button>
+            ) : null}
           </div>
 
-          {agentError ? <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200">{agentError}</div> : null}
+          {agentError ? (
+            <div role="alert" className="rounded-[8px] border border-negative/25 bg-negative/10 px-4 py-3 text-[13px] text-negative">
+              {agentError}
+            </div>
+          ) : null}
 
           {agentMessages.length ? (
             <div className="space-y-3" aria-live="polite">
               {agentMessages.map((message, index) => (
-                <div key={`${message.role}-${index}`} className={`rounded-[22px] border p-4 ${message.role === 'user' ? 'ml-8 border-cyan/20 bg-cyan/10' : 'mr-8 border-white/10 bg-white/[0.04]'}`}>
-                  <p className="text-xs uppercase tracking-[0.16em] text-slate-400">{message.role === 'user' ? 'You' : 'AI analyst'}</p>
+                <div
+                  key={`${message.role}-${index}`}
+                  className={`rounded-[10px] border p-4 ${
+                    message.role === 'user'
+                      ? 'ml-6 border-hairline bg-raised md:ml-12'
+                      : 'mr-2 border-hairline border-l-2 border-l-accent bg-sidebar md:mr-8'
+                  }`}
+                >
+                  <p className="text-[12px] font-medium text-muted">
+                    {message.role === 'user' ? 'You' : 'AI analyst'}
+                  </p>
                   <AnalystResponse content={message.content} />
                 </div>
               ))}
             </div>
           ) : null}
+
           {agentLoading ? (
-            <div className="animate-pulse rounded-[24px] border border-white/10 bg-white/[0.03] p-5 text-slate-300">Generating analyst response...</div>
+            <div className="rounded-[10px] border border-hairline bg-sidebar p-4 text-[13px] text-muted">
+              <p role="status">{agentStage} ? Answer in progress, pending validation</p>
+              {partialAnswer && <AnalystResponse content={partialAnswer} />}
+              <button type="button" className="btn-secondary mt-3" onClick={() => agentAbortRef.current?.abort()}>Cancel response</button>
+            </div>
           ) : !agentMessages.length && agentResponse?.answer ? (
-            <div className="rounded-[24px] border border-cyan/20 bg-cyan/10 p-5">
-              <p className="text-xs uppercase tracking-[0.2em] text-cyan">Response</p>
+            <div className="rounded-[10px] border border-hairline border-l-2 border-l-accent bg-sidebar p-4">
+              <p className="text-[12px] font-medium text-muted">Response</p>
               <AnalystResponse content={agentResponse.answer} />
             </div>
           ) : null}
-          {agentMessages.length ? <button type="button" className="btn-secondary !px-3 !py-2 text-xs" onClick={clearAnalystConversation}>Start new conversation</button> : null}
         </form>
       </section>
     </div>

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { fetchStockIntelligenceBatch } from '../api/intelligenceApi'
 import { fetchNseStocks } from '../api/stocksApi'
+import PageHeader from '../components/PageHeader'
 import { shortSymbolLabel } from '../data/stocksData'
 import { newsDisplayState } from '../lib/newsFreshness'
 
@@ -27,32 +28,22 @@ function formatUpdatedAt(value) {
   })
 }
 
-function getSentimentClasses(sentiment = '') {
+function getSentimentDot(sentiment = '') {
   const normalized = sentiment.toLowerCase()
-
-  if (normalized === 'positive') {
-    return 'border-emerald-400/20 bg-emerald-400/10 text-emerald-300'
-  }
-
-  if (normalized === 'negative') {
-    return 'border-rose-400/20 bg-rose-400/10 text-rose-300'
-  }
-
-  return 'border-white/10 bg-white/[0.05] text-slate-300'
+  if (normalized === 'positive') return 'bg-positive'
+  if (normalized === 'negative') return 'bg-negative'
+  return 'bg-muted'
 }
 
 function getTrendClasses(trend = '') {
   const normalized = trend.toLowerCase()
-
   if (normalized === 'bullish') {
-    return 'border-cyan/20 bg-cyan/10 text-cyan'
+    return 'border-positive/25 bg-positive/10 text-positive'
   }
-
   if (normalized === 'bearish') {
-    return 'border-amber-400/20 bg-amber-400/10 text-amber-200'
+    return 'border-warning/25 bg-warning/10 text-warning'
   }
-
-  return 'border-white/10 bg-white/[0.05] text-slate-300'
+  return 'border-hairline bg-raised text-secondary'
 }
 
 function StocksPage() {
@@ -168,9 +159,6 @@ function StocksPage() {
           const batch = missingSymbols.slice(index, index + INTELLIGENCE_BATCH_SIZE)
           const batchItems = await fetchStockIntelligenceBatch(batch, {
             includeNews: true,
-            // The stock board must be able to refresh stale/missing news. The
-            // backend still reuses fresh records, so this does not force a
-            // provider request for every render.
             cachedOnly: false,
             signal: controller.signal,
           })
@@ -223,139 +211,162 @@ function StocksPage() {
 
   return (
     <div className="space-y-6">
-      <section className="glass-panel rounded-[30px] p-6 md:p-8">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="max-w-3xl">
-            <p className="text-xs uppercase tracking-[0.24em] text-cyan">Stocks</p>
-            <h1 className="mt-3 text-3xl font-semibold text-white md:text-4xl">NSE market board</h1>
-            <p className="mt-3 text-sm leading-6 text-slate-300">
-              Search by company or symbol, scan the market board, and open an in-app trading screen with live quote,
-              chart, and stock stats.
-            </p>
-          </div>
+      <PageHeader
+        eyebrow="Stocks"
+        title="NSE market board"
+        description="Search by company or symbol, inspect indexed intelligence, and open a stock detail chart with analyst context."
+        actions={
           <button
             onClick={() => loadStocks({ search: query, silent: true })}
-            className="btn-secondary inline-flex items-center gap-2 !px-4 !py-2"
+            className="btn-secondary inline-flex items-center gap-2"
             disabled={refreshing}
           >
-            <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} strokeWidth={1.5} />
             Refresh
           </button>
+        }
+      />
+
+      <section className="grid gap-4 sm:grid-cols-3">
+        <div className="glass-panel p-5">
+          <p className="text-[13px] text-secondary">Total NSE symbols</p>
+          <p className="mt-2 font-mono text-[28px] font-medium leading-none text-primary tabular-nums">
+            {marketStats.total}
+          </p>
         </div>
-
-        <div className="mt-6 grid gap-4 sm:grid-cols-3">
-          <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
-            <p className="text-xs uppercase tracking-[0.2em] text-slate-400">Total NSE symbols</p>
-            <p className="mt-2 text-2xl font-semibold text-white">{marketStats.total}</p>
-          </div>
-          <div className="rounded-2xl border border-cyan/20 bg-cyan/10 p-4">
-            <p className="text-xs uppercase tracking-[0.2em] text-cyan">Showing</p>
-            <p className="mt-2 text-2xl font-semibold text-cyan">{marketStats.visible}</p>
-          </div>
-          <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
-            <p className="text-xs uppercase tracking-[0.2em] text-slate-400">Search term</p>
-            <p className="mt-2 truncate text-lg font-semibold text-white">{marketStats.query || 'None'}</p>
-          </div>
+        <div className="glass-panel p-5">
+          <p className="text-[13px] text-secondary">Showing</p>
+          <p className="mt-2 font-mono text-[28px] font-medium leading-none text-primary tabular-nums">
+            {marketStats.visible}
+          </p>
         </div>
-
-        <div className="mt-5 rounded-[28px] border border-white/10 bg-slate-950/40 p-3 md:p-4">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <p className="text-xs uppercase tracking-[0.2em] text-slate-400">Search terminal</p>
-              <p className="mt-1 text-sm text-slate-300">Find a stock quickly by symbol or full company name.</p>
-            </div>
-            <p className="rounded-full border border-cyan/20 bg-cyan/10 px-3 py-1 text-xs font-medium text-cyan">
-              {hydratingIntelligence ? 'Indexing live intelligence' : directoryStale ? 'Stale NSE cache' : 'Live NSE directory'}
-            </p>
-          </div>
-
-          <label className="relative block">
-            <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-5">
-              <Search className="h-4 w-4 text-slate-400" />
-            </span>
-            <input
-              className="input-shell h-14 w-full rounded-[22px] !pl-16 pr-4 text-[15px]"
-              placeholder="Search by symbol or company name, for example RELIANCE, TCS, INFY"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </label>
+        <div className="glass-panel p-5">
+          <p className="text-[13px] text-secondary">Search term</p>
+          <p className="mt-2 truncate font-mono text-[20px] font-medium leading-7 text-primary">
+            {marketStats.query || 'All'}
+          </p>
         </div>
       </section>
 
+      <section className="glass-panel p-4 md:p-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-[13px] text-secondary">Search NSE equity directory</p>
+          <span className="ticker-chip text-[11px]">
+            <span className={`status-dot ${hydratingIntelligence ? 'bg-warning' : directoryStale ? 'bg-warning' : 'bg-positive'}`} />
+            {hydratingIntelligence ? 'Indexing intelligence' : directoryStale ? 'Stale NSE cache' : 'Live NSE directory'}
+          </span>
+        </div>
+
+        <label className="relative block">
+          <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5">
+            <Search className="h-4 w-4 text-muted" strokeWidth={1.5} />
+          </span>
+          <input
+            className="input-shell h-11 w-full !pl-10 pr-4"
+            placeholder="Search by symbol or company name, e.g. RELIANCE, TCS, INFY"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </label>
+      </section>
+
       {error ? (
-        <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200">{error}</div>
+        <div role="alert" className="rounded-[10px] border border-negative/25 bg-negative/10 px-4 py-3 text-[13px] text-negative">
+          {error}
+        </div>
       ) : null}
 
       {directoryStale && !error ? (
-        <div className="rounded-2xl border border-amber-400/25 bg-amber-400/10 p-4 text-sm text-amber-200">The official NSE directory could not be refreshed. Showing the last known supported directory; refresh again later to retry.</div>
+        <div className="rounded-[10px] border border-warning/25 bg-warning/10 px-4 py-3 text-[13px] text-warning">
+          The official NSE directory could not be refreshed. Showing the last known supported directory; refresh again later to retry.
+        </div>
       ) : null}
 
       {loading ? (
-        <div className="animate-pulse rounded-3xl border border-white/10 bg-white/[0.03] p-6 text-slate-300">Loading NSE stock list...</div>
+        <div className="glass-panel p-6 text-[13px] text-muted">Loading NSE stock list</div>
       ) : !stocks.length ? (
-        <div className="rounded-3xl border border-white/10 bg-white/[0.03] p-6 text-slate-300">{noDataText}</div>
+        <div className="glass-panel p-6 text-[13px] text-secondary">{noDataText}</div>
       ) : (
-      <section className="overflow-hidden rounded-3xl border border-white/10 bg-white/[0.03]">
-          <div className="grid grid-cols-[1.1fr_2.4fr_2fr_1.2fr] border-b border-white/10 bg-slate-950/40 px-4 py-4 text-xs uppercase tracking-[0.2em] text-slate-400">
-            <p>Symbol</p>
-            <p>Company</p>
-            <p>AI intelligence</p>
-            <p className="text-right">Trade View</p>
-          </div>
+        <section className="glass-panel overflow-hidden !p-0">
+          <div className="overflow-x-auto">
+            <div className="min-w-[760px]">
+              <div className="grid grid-cols-[1.1fr_2fr_2.4fr_0.9fr] border-b border-hairline bg-sidebar px-5 py-3 text-[12px] font-medium text-muted">
+                <p>Symbol</p>
+                <p>Company</p>
+                <p>Intelligence summary</p>
+                <p className="text-right">Action</p>
+              </div>
 
-          <div className="max-h-[560px] overflow-y-auto">
-            {stocks.map((stock) => (
-              (() => {
-                const intelligence = intelligenceBySymbol[shortSymbolLabel(stock.symbol)]
-                const newsState = newsDisplayState(intelligence?.news)
-                const recommendation =
-                  newsState === 'current' ? intelligence?.analysis?.recommendation :
-                  newsState === 'historical' ? 'Recent news is unavailable; cached articles are historical only.' :
-                  (hydratingIntelligence ? 'Building live intelligence for this stock...' : 'No stored intelligence yet for this stock.')
-                const sentiment = newsState === 'current' ? intelligence?.news?.overall_sentiment || 'Unknown' : (hydratingIntelligence ? 'Loading' : 'Unavailable')
-                const trend = intelligence?.market?.trend || (hydratingIntelligence ? 'Indexing' : 'Unindexed')
-                const lastUpdated = formatUpdatedAt(intelligence?.updated_at)
+              <div className="max-h-[560px] divide-y divide-hairline overflow-y-auto">
+                {stocks.map((stock) => {
+                  const intelligence = intelligenceBySymbol[shortSymbolLabel(stock.symbol)]
+                  const newsState = newsDisplayState(intelligence?.news)
+                  const recommendation =
+                    newsState === 'current'
+                      ? intelligence?.analysis?.recommendation
+                      : newsState === 'historical'
+                        ? 'Recent news is unavailable; cached articles are historical only.'
+                        : hydratingIntelligence
+                          ? 'Building live intelligence for this stock...'
+                          : 'No stored intelligence yet for this stock.'
+                  const sentiment =
+                    newsState === 'current'
+                      ? intelligence?.news?.overall_sentiment || 'Unknown'
+                      : hydratingIntelligence
+                        ? 'Loading'
+                        : 'Unavailable'
+                  const trend = intelligence?.market?.trend || (hydratingIntelligence ? 'Indexing' : 'Unindexed')
+                  const lastUpdated = formatUpdatedAt(intelligence?.updated_at)
 
-                return (
-                  <Link
-                    key={stock.symbol}
-                    to={`/stocks/${encodeURIComponent(stock.symbol)}`}
-                    className="grid grid-cols-[1.1fr_2.4fr_2fr_1.2fr] items-center gap-4 border-b border-white/5 px-4 py-4 transition hover:bg-white/[0.04]"
-                  >
-                    <div>
-                      <p className="font-semibold text-white">{shortSymbolLabel(stock.symbol)}</p>
-                      <p className="mt-1 text-xs uppercase tracking-[0.14em] text-slate-500">NSE Equity</p>
-                    </div>
+                  return (
+                    <Link
+                      key={stock.symbol}
+                      to={`/stocks/${encodeURIComponent(stock.symbol)}`}
+                      className="grid grid-cols-[1.1fr_2fr_2.4fr_0.9fr] items-center gap-4 px-5 py-3.5 transition-colors duration-150 hover:bg-raised/60"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-mono text-[14px] font-medium text-primary">
+                          {shortSymbolLabel(stock.symbol)}
+                        </p>
+                        <p className="mt-0.5 text-[12px] text-muted">NSE Equity</p>
+                      </div>
 
-                    <div>
-                      <p className="truncate text-sm text-slate-300">{stock.name || stock.symbol}</p>
-                      <p className="mt-2 text-xs text-slate-500">
-                        {!intelligence ? (hydratingIntelligence ? 'Loading intelligence state...' : 'Not indexed') : `Last updated ${lastUpdated}`}
-                      </p>
-                    </div>
+                      <div className="min-w-0">
+                        <p className="truncate text-[14px] text-primary">{stock.name || stock.symbol}</p>
+                        <p className="mt-0.5 font-mono text-[11px] text-muted">
+                          {!intelligence
+                            ? hydratingIntelligence
+                              ? 'Loading state'
+                              : 'Not indexed'
+                            : `Updated ${lastUpdated}`}
+                        </p>
+                      </div>
 
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap gap-2">
-                        <span className={`inline-flex rounded-full border px-3 py-1 text-xs font-medium ${getTrendClasses(trend)}`}>
-                          {trend}
-                        </span>
-                        <span className={`inline-flex rounded-full border px-3 py-1 text-xs font-medium ${getSentimentClasses(sentiment)}`}>
-                          {sentiment}
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={`inline-flex items-center rounded-[6px] border px-2 py-0.5 text-[11px] font-medium ${getTrendClasses(trend)}`}>
+                            {trend}
+                          </span>
+                          <span className="inline-flex items-center gap-1.5 text-[12px] text-secondary">
+                            <span className={`status-dot ${getSentimentDot(sentiment)}`} />
+                            {sentiment}
+                          </span>
+                        </div>
+                        <p className="mt-1.5 line-clamp-2 text-[13px] leading-5 text-secondary">
+                          {recommendation}
+                        </p>
+                      </div>
+
+                      <div className="text-right">
+                        <span className="inline-flex rounded-[6px] border border-hairline bg-raised px-2.5 py-1 text-[12px] font-medium text-primary">
+                          Open chart
                         </span>
                       </div>
-                      <p className="mt-3 line-clamp-2 text-sm leading-6 text-slate-300">{recommendation}</p>
-                    </div>
-
-                    <div className="text-right">
-                      <span className="inline-flex rounded-full border border-cyan/20 bg-cyan/10 px-3 py-1 text-sm font-medium text-cyan">
-                        Open Chart
-                      </span>
-                    </div>
-                  </Link>
-                )
-              })()
-            ))}
+                    </Link>
+                  )
+                })}
+              </div>
+            </div>
           </div>
         </section>
       )}
@@ -364,4 +375,3 @@ function StocksPage() {
 }
 
 export default StocksPage
-

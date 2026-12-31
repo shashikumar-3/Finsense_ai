@@ -27,6 +27,11 @@ def llm_plan(**updates):
 
 
 class QuestionUnderstandingTests(unittest.TestCase):
+    def test_grounding_instruction_stays_with_macro_question(self):
+        plan = deterministic_question_plan('How might a weaker rupee affect TCS? Separate evidence from assumptions.', 'TCS')
+        self.assertFalse(plan.sub_questions)
+        self.assertEqual(plan.intent, 'macro_impact')
+
     def test_multi_intent_query_keeps_each_topic_and_timeframe_separate(self):
         plan = deterministic_question_plan(
             "How is LUPIN performing now? What about the next two years? "

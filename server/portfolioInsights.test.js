@@ -45,7 +45,7 @@ test('builds a grounded deterministic portfolio explanation when AI is unavailab
       overallPnl: 25,
       valuationAvailable: true,
       stockAllocations: [{ symbol: 'TCS', percentage: 70 }],
-      sectorAllocations: [{ name: 'Technology', percentage: 70 }],
+      sectorAllocations: [{ name: 'Technology', percentage: 70, known: true }],
       sectorCoverage: { known: 1, total: 2 },
     },
     risk: { portfolio: { status: 'valid', volatility: 0.2, maximumDrawdown: -0.1, observations: 30 } },
@@ -66,7 +66,7 @@ test('does not infer exposures or performance when current prices are missing', 
     analysis: {
       available: false,
       stockAllocations: [{ symbol: 'TCS', percentage: 70 }],
-      sectorAllocations: [{ name: 'Technology', percentage: 70 }],
+      sectorAllocations: [{ name: 'Technology', percentage: 70, known: true }],
     },
     risk: { status: 'insufficient', portfolio: { status: 'insufficient', cumulativeReturn: 0.4 } },
   }, [
@@ -100,4 +100,13 @@ test('portfolio insights route explicitly scopes the portfolio lookup to the aut
   const routeEnd = source.indexOf("app.get('/api/portfolio/:portfolioId/behavior'", routeStart)
   const route = source.slice(routeStart, routeEnd)
   assert.match(route, /\.eq\('user_id', user\.id\)/)
+})
+
+test('AI numerical claims are restricted to computed evidence and sector labels require confirmed metadata', () => {
+  const facts = { portfolio: { baseCurrency: 'INR' }, computed: { activeHoldings: 2, marketValue: 1000, valuationAvailable: true, stockAllocations: [{ symbol: 'TCS', percentage: 70 }], sectorAllocations: [{ name: 'Technology', percentage: 70, known: true }, { name: 'Metadata unavailable', percentage: 30, known: false }], sectorCoverage: { known: 1, total: 2, complete: false } } }
+  assert.equal(require('./portfolioInsights').validateInsightNumbers('Technology is 70% and market value is 1,000 INR.', facts), true)
+  assert.equal(require('./portfolioInsights').validateInsightNumbers('Technology is 71% and market value is 1,000 INR.', facts), false)
+  const answer = buildDeterministicPortfolioInsight(facts)
+  assert.match(answer, /Technology 70%/)
+  assert.doesNotMatch(answer, /Metadata unavailable 30%/)
 })

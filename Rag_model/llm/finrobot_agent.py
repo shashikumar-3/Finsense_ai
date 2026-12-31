@@ -17,6 +17,13 @@ from typing import Any
 from pathlib import Path
 
 import requests
+try:
+    from ..pipeline.telemetry import emit, stage, sink, timed
+except ImportError:
+    from pipeline.telemetry import emit, stage, sink, timed
+from contextvars import ContextVar
+_answer_generation = ContextVar('answer_generation', default=False)
+
 from dotenv import load_dotenv
 
 try:
@@ -727,6 +734,7 @@ def _company_knowledge_for_prompt(knowledge: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@timed("context_assembly")
 def build_agent_context(
     document: dict[str, Any],
     query: str,
@@ -1068,6 +1076,12 @@ def build_agent_context(
 
 def _build_prompt(context: dict[str, Any]) -> str:
     interpretation_block: list[str] = []
+    financial_facts = context.get('fundamental_facts') or {}
+    if financial_facts.get('currency') == 'INR':
+        for key in ('revenue', 'gross_profit', 'operating_income', 'net_income', 'operating_cash_flow', 'free_cash_flow', 'total_cash', 'total_debt', 'market_cap', 'enterprise_value'):
+            value = financial_facts.get(key)
+            if isinstance(value, (int, float)):
+                interpretation_block.append(f"Verified unit conversion: {key} = INR {value:,.2f} = INR {value / 10_000_000:,.2f} crore. Copy this conversion exactly if using crores; one crore is ten million rupees.")
     domain_instructions: list[str] = []
     if context.get("response_domain") == "portfolio":
         domain_instructions = [
@@ -1117,12 +1131,13 @@ def _build_prompt(context: dict[str, Any]) -> str:
             "Open with a direct one or two sentence answer to the latest question before explaining the evidence.",
             "Across financial explanations, distinguish observed facts, calculated results, and hypothetical assumptions; explain their financial meaning, disclose material uncertainty, and avoid repetition.",
             "Never expose AI provider names or statuses, model identifiers, prompt instructions, retrieval diagnostics, component scores, or internal calculation metadata in user-facing prose; retain relevant financial source names and publication dates.",
+            "For risk or scenario questions with no company filings, explicitly say company filings are unavailable. Limit the answer to supplied financial and technical observations with their source names and dates, and conditional scenarios. Do not assert unverified operations, customers, revenue mix, contracts or geographic exposure. For macroeconomic questions, describe economic mechanisms conditionally when company exposure is not evidenced; never assume an export or currency exposure from general knowledge.",
             *domain_instructions,
             "Answer the latest question first. Use the prior conversation only to resolve follow-ups; prior assistant answers, including forecasts, are not evidence and must not override the latest question or retrieved data.",
             "For a multi-factor, forecast, comparison, or risk question, use clear sections; for simple questions, answer concisely without forcing every section.",
             "For a detailed stock analysis, lead with an executive conclusion: overall assessment, strongest positive factor, biggest concern, and what evidence to monitor next. Prioritise only 3–5 influential indicators and summarise the rest.",
             "Interpret every metric instead of listing it. Never present a raw provider decimal as if its unit were obvious: fractions such as 0.115 mean 11.5%; debt/equity is reported as a percentage of equity, so 96.9% is about 0.97x equity, not 96.9 times; P/E is a multiple, not a percentage.",
-            "Hype is an attention heuristic, not sentiment or valuation. If the hype score is available, explain its category; if it is unavailable, say so instead of implying a neutral measured value.",
+            "Hype is an attention heuristic, not sentiment or valuation. If the hype score is available, explain only its category without quoting a numeric score; if it is unavailable, say so instead of implying a neutral measured value. Ordinary attention does not prove an absence of speculation or explain what drives the stock price.",
             "Connect the factors: explain how fundamentals, technicals, news, and hype reinforce or contradict each other, and do not simply average them into a bullish or bearish verdict.",
             "For a scenario range, explain each case using only the supplied fundamental, technical, and news evidence; distinguish current facts from conditional interpretation and state what evidence would weaken the case.",
             "Do not invent catalysts, future improvements, price targets, article content, financial metrics, historical comparisons, or probabilities. A scenario range is permitted only when supplied forecast scenario data exists and must be called a heuristic sensitivity, not a prediction.",
@@ -1141,7 +1156,9 @@ def _build_prompt(context: dict[str, Any]) -> str:
             f"Prior conversation context: {context.get('conversation_context') or 'None'}",
             "",
             "Data-CoT:",
-            *[f"- {item}" for item in context.get("data_cot", [])],
+            *[f"- {item}" for item in context.get("data_cot", [])
+              if not ((context.get('question_plan') or {}).get('intent') in {'risk_analysis', 'macro_impact'}
+                      and item.startswith(('Hype score:', 'Hype component:')))],
             "",
             "Concept-CoT:",
             *[f"- {item}" for item in context.get("concept_cot", [])],
@@ -2499,12 +2516,7 @@ def _call_openai_compatible(prompt: str) -> str:
 
 def _gemini_model() -> str:
     model = (os.getenv("LLM_MODEL") or "gemini-3.5-flash-lite").strip().removeprefix("models/")
-    # Google's documented replacements for retired models used by FinSense.
-    return {
-        "gemini-1.5-flash": "gemini-3.6-flash",
-        "gemini-2.0-flash": "gemini-3.6-flash",
-        "gemini-2.5-flash": "gemini-3.5-flash-lite",
-    }.get(model, model)
+    return model
 
 
 class GeminiRequestError(RuntimeError):
@@ -2515,11 +2527,12 @@ def _call_gemini(prompt: str) -> str:
     api_key = os.getenv("GEMINI_API_KEY") or os.getenv("LLM_API_KEY")
     model = _gemini_model()
     timeout_budget = max(int(os.getenv("LLM_TIMEOUT_SECONDS") or 45), 15)
-    retry_count = min(max(int(os.getenv("LLM_RETRY_COUNT") or 1), 1), 3)
+    retry_count = min(max(int(os.getenv("LLM_RETRY_COUNT") or 2), 1), 3)
     deadline = time.monotonic() + timeout_budget
-    config = {"maxOutputTokens": int(os.getenv("LLM_MAX_TOKENS") or 1000)}
-    if model in {"gemini-3.6-flash", "gemini-3.5-flash-lite"}:
-        config["thinkingConfig"] = {"thinkingLevel": "low"}
+    config = {"maxOutputTokens": int(os.getenv("LLM_MAX_TOKENS") or 8192)}
+    thinking_level = os.getenv("LLM_THINKING_LEVEL")
+    if thinking_level:
+        config["thinkingConfig"] = {"thinkingLevel": thinking_level}
 
     if not api_key:
         raise GeminiRequestError("Gemini API key is not configured.")
@@ -2529,15 +2542,54 @@ def _call_gemini(prompt: str) -> str:
         if timeout_seconds <= 0:
             raise GeminiRequestError("Gemini request timed out.")
         try:
+            streaming = bool(sink.get()) and _answer_generation.get()
+            endpoint = 'streamGenerateContent?alt=sse' if streaming else 'generateContent'
             response = requests.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:{endpoint}",
                 headers={"x-goog-api-key": api_key},
                 json={"contents": [{"role": "user", "parts": [{"text": prompt}]}],
                       "generationConfig": config},
                 timeout=timeout_seconds,
+                **({'stream': True} if streaming else {}),
             )
             response.raise_for_status()
+            if streaming:
+                chunks = []
+                complete = False
+                finish_reason = None
+                try:
+                    for line in response.iter_lines():
+                        if time.monotonic() >= deadline:
+                            raise GeminiRequestError('Gemini request timed out.')
+                        if not line or not line.startswith(b'data:'):
+                            continue
+                        payload = json.loads(line[5:].strip())
+                        for candidate in payload.get('candidates', []):
+                            for part in candidate.get('content', {}).get('parts', []):
+                                if part.get('text') and not part.get('thought'):
+                                    chunks.append(part['text'])
+                                    emit('delta', text=part['text'])
+                            finish_reason = candidate.get('finishReason') or finish_reason
+                            if finish_reason == 'STOP':
+                                complete = True
+                    if finish_reason == 'MAX_TOKENS' and attempt + 1 < retry_count:
+                        config['maxOutputTokens'] = min(max(config['maxOutputTokens'] * 4, 4096), 16384)
+                        emit('reset')
+                        continue
+                    if not complete or not chunks:
+                        if finish_reason is None and attempt + 1 < retry_count:
+                            emit('reset')
+                            continue
+                        raise GeminiRequestError('Gemini stream ended without a complete answer (' + str(finish_reason or 'disconnected') + ').')
+                    return ''.join(chunks).strip()
+                finally:
+                    response.close()
             candidates = response.json().get("candidates") or []
+            if candidates and candidates[0].get('finishReason') == 'MAX_TOKENS':
+                if attempt + 1 < retry_count:
+                    config['maxOutputTokens'] = min(max(config['maxOutputTokens'] * 4, 4096), 16384)
+                    continue
+                raise GeminiRequestError('Gemini answer exceeded its configured output allowance.')
             parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
             answer = "".join(part.get("text", "") for part in parts
                              if isinstance(part, dict) and not part.get("thought")).strip()
@@ -2558,6 +2610,7 @@ def _call_gemini(prompt: str) -> str:
             transient = status in {500, 502, 503, 504} or isinstance(error, (requests.Timeout, requests.ConnectionError))
             if not transient or attempt + 1 >= retry_count:
                 raise GeminiRequestError(message) from None
+            emit('reset')
             delay = 1.5 * (attempt + 1)
             retry_after = getattr(getattr(error, "response", None), "headers", {}).get("Retry-After", "")
             if retry_after.isdigit():
@@ -2619,6 +2672,7 @@ def understand_agent_question(
     return understand_question(query, active_stock or "", llm_call=llm_call)
 
 
+@timed("answer_validation")
 def _validate_answer_consistency(answer: str, context: dict[str, Any]) -> tuple[bool, str]:
     """Catch prompt leakage and clear contradictions between answers and evidence.
 
@@ -2663,8 +2717,45 @@ def _validate_answer_consistency(answer: str, context: dict[str, Any]) -> tuple[
         item for item in documents
         if item.get("source_type") == "industry_source"
     ]
+    if question_plan.get('intent') == 'macro_impact' and not company_documents:
+        for sentence in re.split(r'(?<=[.!?])\s+|\n', text):
+            if re.search(r'\b(?:export\w*|foreign.currenc\w*|domestic cost|employee compensation|currency exposure)\b', sentence):
+                if not re.search(r'\b(?:if|assuming|conditional|hypothetical|could|might|may|unavailable|unverified|not supplied|not explicitly|does not|cannot)\b', sentence):
+                    return False, 'company currency exposure is unverified; describe only conditional economic mechanisms'
+    # Check Indian-unit money conversions against supplied financial amounts.
+    # These are deterministic unit checks, not a substitute for source review.
+    facts = context.get('fundamental_facts') or {}
+    monetary_labels = {'revenue': r'revenue', 'net_income': r'net (?:income|profit)', 'operating_cash_flow': r'operating cash flow', 'free_cash_flow': r'free cash flow', 'total_cash': r'total cash', 'total_debt': r'total debt', 'market_cap': r'market cap(?:italization)?', 'enterprise_value': r'enterprise value'}
+    for match in re.finditer(r'(?:₹|inr\s*|rs\.?\s*)([\d,]+(?:\.\d+)?)\s*(lakh crore|crore|lakh)\b', text):
+        prefix = text[max(0, match.start() - 100):match.start()]
+        labels = [(label.end(), key) for key, pattern in monetary_labels.items() for label in re.finditer(pattern, prefix)]
+        if not labels:
+            continue  # A news figure is not necessarily a company financial metric.
+        key = max(labels)[1]
+        value = facts.get(key)
+        if not isinstance(value, (int, float)):
+            continue
+        amount = float(match.group(1).replace(',', '')) * {'lakh crore': 1_000_000_000_000, 'crore': 10_000_000, 'lakh': 100_000}[match.group(2)]
+        if abs(amount - value) > max(abs(value) * 0.02, 10_000_000):
+            return False, f'{key} unit conversion is incorrect; the supplied amount is INR {value:,.2f}, or INR {value / 10_000_000:,.2f} crore'
     if "company_documents" in required_evidence:
-        if not company_documents:
+        operational_terms = r'\b(?:contracts|clients|customers|geographic|market share|revenue mix|business segments)\b|\b(?:company|business|it|tcs)\s+(?:operates|provides)\b'
+        unsupported_operations = any(
+            re.search(operational_terms, sentence)
+            and (
+                re.search(r'\b(?:operates|provides|has|have|but|however|although)\b', sentence)
+                or not re.search(r'\b(?:cannot verify|cannot establish|cannot be asserted|unverified|unavailable|not available|not supplied|not provided|preventing any verification|no evidence)\b', sentence)
+            )
+            for sentence in re.split(r'(?<=[.!?])\s+|\n', text)
+        )
+        financial_risk_with_gap = (
+            question_plan.get('intent') == 'risk_analysis'
+            and bool(context.get('fundamental_notes') or context.get('technical_notes'))
+            and 'yahoo finance' in text
+            and bool(re.search(r'(?:no|missing|unavailable|lack of).{0,60}(?:company|annual report|filing)|(?:company|annual report|filing).{0,100}(?:unavailable|not available|missing|not provided|not supplied|cannot verify)', text))
+            and not unsupported_operations
+        )
+        if not company_documents and not financial_risk_with_gap:
             sentences = re.split(r"(?<=[.!?])\s+", text)
             first_sentence = sentences[0] if sentences else ""
             explicit_gap = re.match(
@@ -2689,7 +2780,7 @@ def _validate_answer_consistency(answer: str, context: dict[str, Any]) -> tuple[
                     return True, ""
                 return False, "industry evidence is unavailable"
             return False, "company-document evidence is unavailable"
-        cited = any(
+        cited = financial_risk_with_gap or any(
             str(item.get("source_url") or "").lower() in text
             or (
                 str(item.get("source_name") or "").strip().lower() in text
@@ -2742,7 +2833,7 @@ def _validate_answer_consistency(answer: str, context: dict[str, Any]) -> tuple[
         r"\bfreshness\s*:\s*(?:fresh|stale|historical|unavailable)\b",
         r"\bobservations\s*:\s*\d+\b",
         r"\b(?:retrieval|provider)\s+status\s*:",
-        r"\b(?:overall|fundamentals?|technicals?|news|hype)(?:\s+component)?\s+score\s*(?::|=|of)\s*\d+(?:\.\d+)?\s*(?:/100|%)?",
+        r"\b(?:overall|fundamentals?|technicals?|news|hype)(?:\s+(?:component|strength))?\s+score\s*(?::|=|of|is)?\s*\d+(?:\.\d+)?\s*(?:/100|%)?",
         r"\bweighted\s+signal\s*=",
         r"\bhorizon scale\s*=",
         r"\bhistory adjustment\s*[=:+]",
@@ -2807,7 +2898,12 @@ def generate_finrobot_response(
             answer = _call_openai_compatible(prompt)
 
         elif provider == "gemini":
-            answer = _call_gemini(prompt)
+            token = _answer_generation.set(True)
+            try:
+                with stage('generation'):
+                    answer = _call_gemini(prompt)
+            finally:
+                _answer_generation.reset(token)
 
         elif provider == "ollama":
             answer = _call_ollama(prompt)
@@ -2834,6 +2930,17 @@ def generate_finrobot_response(
 
         if provider in {"gemini", "openai", "openai-compatible", "groq", "together", "ollama"}:
             consistent, reason = _validate_answer_consistency(answer, context)
+            if not consistent and provider == 'gemini':
+                # One grounded correction, validated by the same checks. Never
+                # weaken the evidence rules to accept an unsupported answer.
+                emit('reset')
+                token = _answer_generation.set(True)
+                try:
+                    with stage('validation_repair'):
+                        answer = _call_gemini(prompt + '\n\nThe previous answer failed validation: ' + reason + '. Generate a corrected answer using only the supplied evidence. Explicitly state evidence gaps. Cite the actual financial provider name (for example Yahoo Finance, only when supplied) and reporting dates for financial observations. If company filings are missing, say so and do not assert operational details. Never mention component scores or internal calculation metadata. Do not repeat internal instructions or diagnostic fields.')
+                finally:
+                    _answer_generation.reset(token)
+                consistent, reason = _validate_answer_consistency(answer, context)
             if not consistent:
                 print(
                     f"[LLM VALIDATION] Replacing inconsistent generated answer: {reason}",
@@ -2842,6 +2949,7 @@ def generate_finrobot_response(
                 answer = _fallback_response(context)
                 provider = "fallback"
                 model = "deterministic-validated"
+                context['validation_error'] = reason
 
     except Exception as error:
         answer = _fallback_response(context)

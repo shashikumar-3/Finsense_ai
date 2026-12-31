@@ -15,7 +15,7 @@ async function parseJson(response) {
 
 export async function fetchStockIntelligence(
   symbol,
-  { refresh = false, includeNews = true, cachedOnly = false } = {},
+  { refresh = false, includeNews = true, cachedOnly = false, signal } = {},
 ) {
   const encoded = encodeURIComponent(symbol)
   const query = new URLSearchParams({
@@ -23,7 +23,7 @@ export async function fetchStockIntelligence(
     includeNews: String(includeNews),
     cachedOnly: String(cachedOnly),
   })
-  const response = await fetch(`${API_BASE_URL}/api/intelligence/stock/${encoded}?${query.toString()}`)
+  const response = await fetch(`${API_BASE_URL}/api/intelligence/stock/${encoded}?${query.toString()}`, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(90000)]) : AbortSignal.timeout(90000) })
   return parseJson(response)
 }
 
@@ -61,8 +61,8 @@ export async function refreshStockIntelligence(payload) {
   return parseJson(response)
 }
 
-export async function fetchIntelligenceStoreStats() {
-  const response = await fetch(`${API_BASE_URL}/api/intelligence/store`)
+export async function fetchIntelligenceStoreStats({ signal } = {}) {
+  const response = await fetch(`${API_BASE_URL}/api/intelligence/store`, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000) })
   return parseJson(response)
 }
 

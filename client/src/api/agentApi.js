@@ -16,7 +16,7 @@ async function parseJson(response) {
 export async function fetchAgentResponse(
   symbol,
   question,
-  { refresh = false, includeNews = true, fast = false, history = [], signal = null, timeoutMs = 95000 } = {},
+  { refresh = false, includeNews = true, fast = false, history = [], signal = null, timeoutMs = 125000, onEvent } = {},
 ) {
   const { data, error: sessionError } = await supabase.auth.getSession()
   const token = data?.session?.access_token
@@ -27,9 +27,9 @@ export async function fetchAgentResponse(
     controller.abort(new Error('AI analyst request timed out. Please try again.'))
   }, timeoutMs)
 
-  if (signal) {
-    signal.addEventListener('abort', () => controller.abort(signal.reason), { once: true })
-  }
+  const abort = () => controller.abort(signal.reason)
+  if (signal?.aborted) abort()
+  else signal?.addEventListener('abort', abort, { once: true })
 
   try {
     const response = await fetch(`${API_BASE_URL}/api/agent/respond`, {
@@ -44,11 +44,35 @@ export async function fetchAgentResponse(
         refresh,
         includeNews,
         fast,
+        stream: Boolean(onEvent),
         history: Array.isArray(history) ? history.slice(-12) : [],
       }),
       signal: controller.signal,
     })
 
+    if (response.ok && response.headers.get('content-type')?.includes('application/x-ndjson')) {
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+      let completed = null
+      try {
+        while (true) {
+          const { value, done } = await reader.read()
+          buffer += decoder.decode(value, { stream: !done })
+          const lines = buffer.split('\n'); buffer = lines.pop()
+          for (const line of lines) {
+            if (!line.trim()) continue
+            const event = JSON.parse(line)
+            if (event.type === 'error') throw new Error(event.message)
+            if (event.type === 'complete') completed = event
+            onEvent?.(event)
+          }
+          if (done) break
+        }
+      } finally { reader.releaseLock() }
+      if (!completed?.answer) throw new Error('The response stream ended before completion. Please retry.')
+      return completed
+    }
     const data = await parseJson(response)
     const nested = data?.response && typeof data.response === 'object' ? data.response : null
     const answer = String(data?.answer ?? nested?.answer ?? '').trim()
@@ -63,5 +87,6 @@ export async function fetchAgentResponse(
     throw error
   } finally {
     clearTimeout(timeoutId)
+    signal?.removeEventListener('abort', abort)
   }
 }

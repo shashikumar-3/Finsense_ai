@@ -1,124 +1,175 @@
-import { Menu, X } from 'lucide-react'
+import {
+  Activity,
+  BarChart3,
+  BookOpen,
+  Briefcase,
+  Compass,
+  FileText,
+  Home,
+  LineChart,
+  Menu,
+  ShieldAlert,
+  User,
+  X,
+} from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { NavLink } from 'react-router-dom'
+import { NavLink, useLocation } from 'react-router-dom'
 import { motion } from 'framer-motion'
-import { navItems } from '../data/mockData'
 import { useAuth } from '../context/AuthContext'
 import { usePreferences } from '../lib/preferences'
 
-function Brand() {
+const navGroups = [
+  {
+    label: 'Research',
+    items: [
+      { label: 'Overview', path: '/app', icon: Home },
+      { label: 'Stocks', path: '/stocks', icon: LineChart },
+      { label: 'Analytics', path: '/analytics', icon: BarChart3 },
+      { label: 'Insights', path: '/insights', icon: Compass },
+    ],
+  },
+  {
+    label: 'Wealth',
+    items: [
+      { label: 'Portfolio', path: '/portfolio', icon: Briefcase },
+      { label: 'Financial Planner', path: '/planner', icon: Activity },
+      { label: 'Behavior', path: '/behavior', icon: ShieldAlert },
+      { label: 'Reports', path: '/reports', icon: FileText },
+    ],
+  },
+]
+
+const routeTitles = [
+  { prefix: '/app', label: 'Overview', group: 'Research' },
+  { prefix: '/stocks/', label: 'Stock detail', group: 'Research' },
+  { prefix: '/stocks', label: 'Stocks', group: 'Research' },
+  { prefix: '/analytics', label: 'Analytics', group: 'Research' },
+  { prefix: '/insights', label: 'Insights', group: 'Research' },
+  { prefix: '/portfolio', label: 'Portfolio', group: 'Wealth' },
+  { prefix: '/planner', label: 'Financial Planner', group: 'Wealth' },
+  { prefix: '/behavior', label: 'Behavior', group: 'Wealth' },
+  { prefix: '/reports', label: 'Reports', group: 'Wealth' },
+  { prefix: '/profile', label: 'Profile', group: 'Account' },
+]
+
+export function BrandMark({ size = 'md' }) {
+  const box = size === 'sm' ? 'h-7 w-7 rounded-[7px]' : 'h-8 w-8 rounded-[8px]'
+  const svg = size === 'sm' ? 'h-4 w-4' : 'h-[18px] w-[18px]'
   return (
-    <NavLink to="/home" className="flex items-center gap-4">
-      <div className="flex h-[74px] w-[118px] items-center justify-center rounded-[20px] bg-black shadow-[0_18px_40px_rgba(0,0,0,0.38)] ring-1 ring-white/5">
-        <svg
-          viewBox="0 0 120 92"
-          className="h-[48px] w-[72px]"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-          aria-hidden="true"
-        >
-          <path
-            d="M10 66L32 46L48 50L67 22L84 8L101 16"
-            stroke="#2CE57E"
-            strokeWidth="4.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <path
-            d="M11 20L31 32L45 28L63 49L82 63L100 76"
-            stroke="#FF4A4A"
-            strokeWidth="4.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      </div>
-      <div>
-        <p className="font-sans text-[28px] font-semibold tracking-[-0.04em] text-white md:text-[38px]">
-          FinSense
-        </p>
-        <div className="-mt-2 flex items-center text-[22px] font-semibold tracking-[-0.04em] md:text-[30px]">
-          <span className="text-aqua">A</span>
-          <span className="text-[#ff4a4a]">I</span>
-        </div>
-      </div>
-    </NavLink>
+    <span
+      className={`inline-flex ${box} shrink-0 items-center justify-center border border-hairline bg-raised`}
+      aria-hidden="true"
+    >
+      <svg viewBox="0 0 24 24" className={svg} fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path
+          d="M4 16L9.5 11.5L13.5 13.5L20 7"
+          stroke="rgb(var(--accent-rgb))"
+          strokeWidth="1.75"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M15.5 7H20V11.5"
+          stroke="rgb(var(--accent-rgb))"
+          strokeWidth="1.75"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </span>
   )
 }
 
-function NavItems({ onClick }) {
-  return (
-    <>
-      {navItems.map(({ label, path }) => (
-        <NavLink
-          key={path}
-          to={path}
-          onClick={onClick}
-          className={({ isActive }) =>
-            `rounded-full px-4 py-2 text-sm transition duration-300 ${
-              isActive
-                ? 'bg-white/10 text-white shadow-neon'
-                : 'text-slate-400 hover:bg-white/[0.04] hover:text-white'
-            }`
-          }
-        >
-          {label}
-        </NavLink>
-      ))}
-    </>
-  )
-}
-
-function UserSummary() {
-  const { user } = useAuth()
-
-  if (!user) {
-    return null
-  }
-
+function Brand({ compact = false }) {
   return (
     <NavLink
-      to="/profile"
-      aria-label="Open profile"
-      title="Open profile"
-      className="flex h-11 w-11 items-center justify-center rounded-2xl border border-cyan/20 bg-gradient-to-br from-cyan/30 to-aqua/20 font-semibold text-white shadow-neon transition hover:scale-105 hover:border-cyan/50 hover:bg-cyan/20 focus:outline-none focus:ring-2 focus:ring-cyan/60"
+      to="/home"
+      className="inline-flex items-center gap-2.5 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
     >
-      {user.avatar}
+      <BrandMark size={compact ? 'sm' : 'md'} />
+      <span className="text-[15px] font-medium tracking-[-0.01em] text-primary">
+        FinSense <span className="text-muted">AI</span>
+      </span>
     </NavLink>
   )
 }
 
-function Header({ mobileOpen, setMobileOpen }) {
+function SidebarNav({ onNavigate }) {
   return (
-    <header className="glass-panel !overflow-visible sticky top-4 z-30 mx-auto mb-8 mt-4 flex w-full max-w-[1440px] items-center justify-between rounded-[26px] px-4 py-4 md:px-6">
-      <Brand />
-
-      <nav className="hidden items-center gap-2 xl:flex">
-        <NavItems />
-      </nav>
-
-      <div className="flex items-center gap-3">
-        <UserSummary />
-        <button className="icon-button xl:hidden" aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'} onClick={() => setMobileOpen((value) => !value)}>
-          {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-        </button>
-      </div>
-
-      <div
-        className={`absolute left-0 right-0 top-[calc(100%+12px)] rounded-[24px] border border-white/10 bg-panel/95 p-4 shadow-2xl backdrop-blur-2xl transition xl:hidden ${
-          mobileOpen ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'
-        }`}
-      >
-        <div className="flex flex-col gap-2">
-          <NavItems onClick={() => setMobileOpen(false)} />
+    <nav className="flex-1 overflow-y-auto px-3 py-2" aria-label="Main navigation">
+      {navGroups.map((group, groupIndex) => (
+        <div key={group.label} className={groupIndex === 0 ? 'mt-2' : 'mt-6'}>
+          <p className="mb-2 px-2.5 text-xs font-medium text-muted">
+            {group.label}
+          </p>
+          <div className="space-y-0.5">
+            {group.items.map(({ label, path, icon: Icon }) => (
+              <NavLink
+                key={path}
+                to={path}
+                onClick={onNavigate}
+                className={({ isActive }) =>
+                  `group flex h-[34px] items-center gap-2.5 rounded-[8px] px-2.5 text-[14px] font-normal transition-colors duration-150 ease-calm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                    isActive
+                      ? 'border border-hairline bg-raised font-medium text-primary shadow-insetSoft'
+                      : 'border border-transparent text-secondary hover:bg-raised/60 hover:text-primary'
+                  }`
+                }
+              >
+                {({ isActive }) => (
+                  <>
+                    <Icon
+                      className={`h-4 w-4 shrink-0 transition-colors duration-150 ${
+                        isActive ? 'text-accent' : 'text-muted group-hover:text-secondary'
+                      }`}
+                      strokeWidth={1.5}
+                    />
+                    <span className="truncate">{label}</span>
+                  </>
+                )}
+              </NavLink>
+            ))}
+          </div>
         </div>
-      </div>
-    </header>
+      ))}
+    </nav>
+  )
+}
+
+function UserFooter({ onNavigate }) {
+  const { user } = useAuth()
+  if (!user) return null
+
+  return (
+    <div className="border-t border-hairline p-3">
+      <NavLink
+        to="/profile"
+        onClick={onNavigate}
+        aria-label="Open profile"
+        title="Open profile"
+        className={({ isActive }) =>
+          `flex items-center gap-2.5 rounded-[8px] px-2 py-2 transition-colors duration-150 ease-calm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+            isActive
+              ? 'border border-hairline bg-raised text-primary'
+              : 'border border-transparent text-secondary hover:bg-raised/60 hover:text-primary'
+          }`
+        }
+      >
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-hairline bg-raised font-mono text-xs font-medium text-primary">
+          {user.avatar || <User className="h-3.5 w-3.5" strokeWidth={1.5} />}
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[13px] font-medium text-primary">{user.name}</p>
+          <p className="truncate text-[12px] text-muted">{user.email}</p>
+        </div>
+      </NavLink>
+    </div>
   )
 }
 
 function AppShell({ children }) {
   const [mobileOpen, setMobileOpen] = useState(false)
+  const location = useLocation()
   const { user } = useAuth()
   const preferences = usePreferences(user)
 
@@ -128,23 +179,99 @@ function AppShell({ children }) {
     document.documentElement.dataset.motion = preferences.motionEnhancedTransitions ? 'enhanced' : 'reduced'
   }, [preferences])
 
-  return (
-    <div className="min-h-screen bg-aurora text-slate-200">
-      <div className="pointer-events-none fixed inset-0 overflow-hidden">
-        <div className="tech-line left-[-4%] top-[7rem] h-[18rem] w-[18rem]" />
-        <div className="tech-line right-[6%] top-[9rem] h-[22rem] w-[22rem]" />
-        <div className="absolute left-[12%] top-20 h-60 w-60 rounded-full bg-aqua/10 blur-3xl" />
-        <div className="absolute right-[10%] top-24 h-72 w-72 rounded-full bg-cyan/10 blur-3xl" />
-        <div className="absolute bottom-[18%] left-[38%] h-64 w-64 rounded-full bg-sky/10 blur-3xl" />
-      </div>
+  useEffect(() => {
+    setMobileOpen(false)
+  }, [location.pathname])
 
-      <div className="relative mx-auto max-w-[1520px] px-4 pb-10 md:px-6 lg:px-8">
-        <Header mobileOpen={mobileOpen} setMobileOpen={setMobileOpen} />
+  const currentRoute = routeTitles.find((item) => location.pathname.startsWith(item.prefix)) || {
+    label: 'Workspace',
+    group: 'FinSense AI',
+  }
+
+  return (
+    <div className="flex min-h-screen bg-canvas text-primary">
+      {/* Desktop persistent left sidebar */}
+      <aside className="sticky top-0 hidden h-screen w-[248px] shrink-0 flex-col border-r border-hairline bg-sidebar lg:flex">
+        <div className="flex h-14 items-center border-b border-hairline px-5">
+          <Brand />
+        </div>
+        <SidebarNav />
+        <UserFooter />
+      </aside>
+
+      {/* Mobile slide-over drawer */}
+      {mobileOpen ? (
+        <div className="fixed inset-0 z-50 flex lg:hidden" role="dialog" aria-modal="true" aria-label="Navigation menu">
+          <button
+            type="button"
+            className="fixed inset-0 bg-black/60 transition-opacity"
+            aria-label="Close navigation overlay"
+            onClick={() => setMobileOpen(false)}
+          />
+          <aside className="relative z-10 flex h-full w-[264px] max-w-[82vw] flex-col border-r border-hairline bg-sidebar">
+            <div className="flex h-14 items-center justify-between border-b border-hairline px-4">
+              <Brand compact />
+              <button
+                type="button"
+                className="icon-button !p-1.5"
+                aria-label="Close navigation menu"
+                onClick={() => setMobileOpen(false)}
+              >
+                <X className="h-4 w-4" strokeWidth={1.5} />
+              </button>
+            </div>
+            <SidebarNav onNavigate={() => setMobileOpen(false)} />
+            <UserFooter onNavigate={() => setMobileOpen(false)} />
+          </aside>
+        </div>
+      ) : null}
+
+      {/* Main workspace column */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-hairline bg-canvas/95 px-4 backdrop-blur-md md:px-8">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              className="icon-button !p-1.5 lg:hidden"
+              aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              onClick={() => setMobileOpen((value) => !value)}
+            >
+              {mobileOpen ? <X className="h-4 w-4" strokeWidth={1.5} /> : <Menu className="h-4 w-4" strokeWidth={1.5} />}
+            </button>
+            <div className="hidden items-center gap-2 text-[13px] lg:flex">
+              <BookOpen className="h-3.5 w-3.5 text-muted" strokeWidth={1.5} />
+              <span className="text-muted">{currentRoute.group}</span>
+              <span className="text-muted">/</span>
+              <span className="font-medium text-primary">{currentRoute.label}</span>
+            </div>
+            <div className="lg:hidden">
+              <Brand compact />
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <span className="ticker-chip hidden sm:inline-flex">
+              <span className="status-dot bg-positive" />
+              NSE · INR
+            </span>
+            {user ? (
+              <NavLink
+                to="/profile"
+                aria-label="Open profile"
+                title="Open profile"
+                className="flex h-7 w-7 items-center justify-center rounded-[7px] border border-hairline bg-raised font-mono text-xs font-medium text-primary transition-colors duration-150 hover:border-hairline lg:hidden"
+              >
+                {user.avatar}
+              </NavLink>
+            ) : null}
+          </div>
+        </header>
 
         <motion.main
-          initial={{ opacity: 0, y: 16 }}
+          initial={{ opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.4, ease: 'easeOut' }}
+          transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+          className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 md:px-8 md:py-7"
         >
           {children}
         </motion.main>

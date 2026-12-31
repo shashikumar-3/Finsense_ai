@@ -10,8 +10,13 @@ import math
 import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from pathlib import Path
 from typing import Any
+try:
+    from .telemetry import stage, timed
+except ImportError:
+    from telemetry import stage, timed
 
 PIPELINE_ROOT = Path(__file__).resolve().parent
 RAG_ROOT = PIPELINE_ROOT.parent
@@ -42,6 +47,7 @@ def _pipeline_module(name: str):
         return importlib.import_module(name)
 
 
+@timed("company_retrieval")
 def _company_knowledge_for_plan(question_plan: Any, query: str) -> dict[str, Any] | None:
     required_evidence = tuple(getattr(question_plan, "required_evidence", ()) or ())
     if not {"company_documents", "industry_data"}.intersection(required_evidence):
@@ -89,6 +95,7 @@ def search_by_text_filters(*args: Any, **kwargs: Any) -> Any:
     return _pipeline_module("retrieve").search_by_text_filters(*args, **kwargs)
 
 
+@timed("market_news_fundamentals")
 def _analyze_symbols(symbols: list[str], include_news: bool = True) -> dict[str, dict[str, Any]]:
     """Run one analysis per distinct symbol, in parallel when comparing."""
     unique: list[str] = []
@@ -123,6 +130,7 @@ def _historical_period_for_plan(question_plan: Any) -> str:
     return "1y"
 
 
+@timed("financial_data")
 def _selective_evidence_for_plan(question_plan: Any) -> dict[str, Any] | None:
     """Fetch only the provider evidence directly required by a clear plan."""
     symbol = str(getattr(question_plan, "active_stock", "") or "")
@@ -396,7 +404,7 @@ def _write_json(value: Any) -> None:
     )
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="FinSense AI RAG service wrapper.")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -448,14 +456,14 @@ def parse_args() -> argparse.Namespace:
 
     subparsers.add_parser("stats", help="Inspect the vector store.")
 
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
-def main() -> None:
+def main(argv=None) -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
 
-    args = parse_args()
+    args = parse_args(argv)
 
     if args.command == "stock":
         result = get_stock(
@@ -512,11 +520,8 @@ def main() -> None:
     if args.command == "respond":
         if not (args.symbol or "").strip():
             raise ValueError("A stock symbol is required for analysis.")
-        question_plan = understand_agent_question(
-            args.query,
-            args.symbol,
-            fast=args.fast,
-        )
+        with stage("question_understanding"):
+            question_plan = understand_agent_question(args.query, args.symbol, fast=args.fast)
         if question_plan.intent == "out_of_scope":
             response = generate_finrobot_response(
                 {"type": "strength", "symbol": question_plan.active_stock, "strength": {}},
@@ -547,8 +552,11 @@ def main() -> None:
             })
             return
 
-        company_knowledge = _company_knowledge_for_plan(question_plan, args.query)
-        selective_evidence = _selective_evidence_for_plan(question_plan)
+        with stage("evidence_retrieval"), ThreadPoolExecutor(max_workers=2) as pool:
+            knowledge_task = pool.submit(copy_context().run, _company_knowledge_for_plan, question_plan, args.query)
+            financial_task = pool.submit(copy_context().run, _selective_evidence_for_plan, question_plan)
+            company_knowledge = knowledge_task.result()
+            selective_evidence = financial_task.result()
         if selective_evidence is not None:
             if company_knowledge is not None:
                 selective_evidence["company_knowledge"] = company_knowledge

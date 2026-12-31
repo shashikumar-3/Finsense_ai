@@ -445,6 +445,23 @@ class SelectiveCompanyRetrievalTests(unittest.TestCase):
 
 
 class CompanyKnowledgeResponseTests(unittest.TestCase):
+    def test_financial_risk_can_use_sourced_metrics_while_disclosing_filing_gap(self):
+        context = {
+            'question_plan': {'intent': 'risk_analysis', 'required_evidence': ['company_documents', 'fundamentals']},
+            'company_knowledge': {'documents': []},
+            'fundamental_notes': ['Debt/equity is 9.8% from Yahoo Finance.'],
+        }
+        grounded = 'Company filings are unavailable. Yahoo Finance reports debt/equity of 9.8%; low leverage does not eliminate market risk.'
+        self.assertTrue(finrobot_agent._validate_answer_consistency(grounded, context)[0])
+        self.assertTrue(finrobot_agent._validate_answer_consistency(grounded + ' I cannot verify geographic revenues or contracts.', context)[0])
+        self.assertTrue(finrobot_agent._validate_answer_consistency(grounded + ' Unverified geographic exposures and contracts cannot be asserted.', context)[0])
+        self.assertTrue(finrobot_agent._validate_answer_consistency(grounded + ' A conditional scenario provides a research reference.', context)[0])
+        self.assertFalse(finrobot_agent._validate_answer_consistency(grounded + ' The company provides cloud infrastructure.', context)[0])
+        self.assertFalse(finrobot_agent._validate_answer_consistency(grounded + ' Filings are unavailable, but it has major contracts.', context)[0])
+        self.assertFalse(finrobot_agent._validate_answer_consistency(grounded.replace('Yahoo Finance', 'A source'), context)[0])
+        self.assertFalse(finrobot_agent._validate_answer_consistency(grounded + ' Its clients signed major new contracts.', context)[0])
+        self.assertFalse(finrobot_agent._validate_answer_consistency('The business is safe.', context)[0])
+
     def test_company_catalyst_retrieval_failure_is_reported_as_industry_gap(self):
         plan = deterministic_question_plan(
             "How could Anant Raj benefit from data-center growth?",

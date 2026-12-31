@@ -1,21 +1,19 @@
-import { motion } from 'framer-motion'
-
 function MetricCard({ label, value, change, detail }) {
   return (
-    <motion.div
-      whileHover={{ y: -6 }}
-      transition={{ duration: 0.2 }}
-      className="glass-panel elevate-hover rounded-3xl p-5"
-    >
-      <div className="flex items-center justify-between">
-        <p className="text-sm text-slate-400">{label}</p>
-        <span className="rounded-full border border-cyan/20 bg-cyan/10 px-3 py-1 text-xs font-medium text-cyan">
-          {change}
-        </span>
+    <div className="glass-panel elevate-hover p-5">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-[13px] font-normal text-secondary">{label}</p>
+        {change ? (
+          <span className="ticker-chip text-[11px]">{change}</span>
+        ) : null}
       </div>
-      <h3 className="mt-4 font-display text-3xl text-white">{value}</h3>
-      <p className="mt-3 text-sm leading-6 text-slate-400">{detail}</p>
-    </motion.div>
+      <p className="mt-3 font-mono text-[28px] font-medium leading-none tracking-[-0.02em] text-primary tabular-nums">
+        {value}
+      </p>
+      {detail ? (
+        <p className="mt-3 text-[13px] leading-5 text-muted">{detail}</p>
+      ) : null}
+    </div>
   )
 }
 

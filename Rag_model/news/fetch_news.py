@@ -16,6 +16,11 @@ from html import unescape
 from pathlib import Path
 from typing import Any
 
+try:
+    from .article_quality import is_news_article
+except ImportError:
+    from article_quality import is_news_article
+
 import requests
 from dotenv import load_dotenv
 
@@ -344,7 +349,7 @@ def _clean_articles(
         url = (article.get("url") or "").strip()
         source = (article.get("source") or "").strip()
 
-        if not headline or not url:
+        if not headline or not url or not is_news_article(article):
             continue
 
         published_at = _parse_published_datetime(article.get("published_date"))

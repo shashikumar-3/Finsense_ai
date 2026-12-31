@@ -7,10 +7,17 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 from datetime import datetime, timezone
+
+from functools import lru_cache
+try:
+    from .telemetry import timed
+except ImportError:
+    from telemetry import timed
 
 import chromadb
 import requests
@@ -30,9 +37,9 @@ except ImportError:
 ROOT_ENV_PATH = Path(__file__).resolve().parents[2] / ".env"
 load_dotenv(ROOT_ENV_PATH)
 
-CHROMA_DIR = Path(__file__).resolve().parents[1] / "chroma_db"
+CHROMA_DIR = Path(os.getenv('CHROMA_DIR') or Path(__file__).resolve().parents[1] / "chroma_db")
 LEGACY_STORE_PATH = CHROMA_DIR / "stocks_collection.json"
-EMBED_CACHE_PATH = Path(__file__).resolve().parent / "data" / "embedding_cache.json"
+EMBED_CACHE_PATH = Path(os.getenv('EMBED_CACHE_PATH') or Path(__file__).resolve().parent / "data" / "embedding_cache.json")
 COLLECTION_NAME = "stocks_collection"
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL") or "gemini-embedding-001"
 EMBEDDING_PROVIDER = (os.getenv("EMBEDDING_PROVIDER") or "gemini").strip().lower()
@@ -69,6 +76,7 @@ def ensure_store_parent() -> None:
     EMBED_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 
+@lru_cache(maxsize=1)
 def get_client() -> chromadb.PersistentClient:
     ensure_store_parent()
     return chromadb.PersistentClient(path=str(CHROMA_DIR))
@@ -93,8 +101,16 @@ def _load_embedding_cache() -> dict[str, list[float]]:
 
 def _save_embedding_cache(payload: dict[str, list[float]]) -> None:
     ensure_store_parent()
-    with EMBED_CACHE_PATH.open("w", encoding="utf-8") as file:
-        json.dump(payload, file)
+    # Readers must never see a half-written JSON file during concurrent jobs.
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=EMBED_CACHE_PATH.parent, delete=False) as file:
+            temporary_path = Path(file.name)
+            json.dump(payload, file)
+        os.replace(temporary_path, EMBED_CACHE_PATH)
+    finally:
+        if temporary_path and temporary_path.exists():
+            temporary_path.unlink()
 
 
 def _embedding_cache_key(text: str, task_type: str) -> str:
@@ -176,6 +192,7 @@ def _embed_batch_with_gemini(texts: list[str], task_type: str) -> list[list[floa
     return vectors
 
 
+@timed("embedding")
 def embed_text(text: str, task_type: str = "RETRIEVAL_DOCUMENT") -> list[float]:
     if not text.strip():
         return []
@@ -610,6 +627,7 @@ def _cosine_similarity(left: Any, right: Any) -> float:
         return 0.0
 
 
+@timed("vector_retrieval")
 def query_store(
     query: str,
     limit: int = 5,

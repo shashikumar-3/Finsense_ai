@@ -34,8 +34,8 @@ def _estimate_hype_score(analyzed_articles: list[dict[str, Any]]) -> dict[str, A
         return {
             "news_frequency_count": 0,
             "repeated_headline_count": 0,
-            "hype_score": 0.0,
-            "hype_label": "Low",
+            "hype_score": None,
+            "hype_label": None,
         }
 
     frequency_count = len(analyzed_articles)
@@ -95,8 +95,8 @@ def process_stock_news(symbol: str) -> dict[str, Any]:
             "neutral_score": None,
             "news_frequency_count": 0,
             "repeated_headline_count": 0,
-            "hype_score": 0.0,
-            "hype_label": "Low",
+            "hype_score": None,
+            "hype_label": None,
             "top_headlines": [],
             "error": fetched_news.get("error", "Unable to fetch stock news."),
             "historical_only": bool(fetched_news.get("historical_only")),
@@ -117,8 +117,8 @@ def process_stock_news(symbol: str) -> dict[str, Any]:
             "neutral_score": None,
             "news_frequency_count": fetched_news.get("article_count", 0),
             "repeated_headline_count": 0,
-            "hype_score": 0.0,
-            "hype_label": "Low",
+            "hype_score": None,
+            "hype_label": None,
             "top_headlines": [],
             "error": sentiment_result.get("error", "Unable to analyze sentiment."),
             "historical_only": bool(fetched_news.get("historical_only")),

@@ -1,3 +1,5 @@
+const { normalizeNseSymbol } = require('./nseDirectory')
+const { normalizeSector } = require('./companyMetadata')
 const DAY_MS = 24 * 60 * 60 * 1000
 
 const DEFAULTS = Object.freeze({
@@ -9,6 +11,7 @@ const DEFAULTS = Object.freeze({
 })
 
 function finiteNumber(value) {
+  if (value === null || value === undefined || value === '') return null
   const number = Number(value)
   return Number.isFinite(number) ? number : null
 }
@@ -45,6 +48,28 @@ function calculateConcentration(holdings = [], quotes = {}, baseCurrency = 'INR'
   const weights = valued.map((row) => ({ ...row, weight: total > 0 ? row.marketValue / total : 0 }))
   const largest = [...weights].sort((left, right) => right.weight - left.weight)[0]
   return { status: valued.length === rows.length ? 'available' : 'partial', largestHoldingWeight: largest?.weight ?? null, hhi: weights.reduce((sum, row) => sum + row.weight ** 2 * 10000, 0), coverage: { valued: valued.length, total: rows.length }, reason: valued.length === rows.length ? null : 'Some active holdings do not have fresh compatible market quotes and were excluded from the denominator.' }
+}
+
+
+function calculateSectorConcentration(holdings = [], quotes = {}, metadata = {}, baseCurrency = 'INR') {
+  const groups = new Map()
+  let total = 0, valued = 0, classified = 0
+  for (const holding of (Array.isArray(holdings) ? holdings : []).filter(row => Number(row?.quantity) > 0)) {
+    const symbol = normalizeNseSymbol(holding.symbol)
+    const quote = quotes[holding.symbol] || quotes[symbol]
+    const price = finiteNumber(quote?.price), quantity = finiteNumber(holding.quantity)
+    if (price === null || price <= 0 || quantity === null || String(quote?.currency || holding.currency || '').toUpperCase() !== String(baseCurrency).toUpperCase()) continue
+    const value = price * quantity; total += value; valued += 1
+    const item = metadata[symbol] || metadata[holding.symbol] || {}
+    const fresh = item.status === 'available' && normalizeSector(item.sector)
+    const name = fresh || (item.status === 'temporarily_unavailable' || item.status === 'stale' ? 'Metadata unavailable' : 'Unknown')
+    if (fresh) classified += 1
+    const group = groups.get(name) || { name, marketValue: 0, holdings: 0, known: Boolean(fresh) }
+    group.marketValue += value; group.holdings += 1; groups.set(name, group)
+  }
+  const allocations = total ? [...groups.values()].map(row => ({ ...row, percentage: row.marketValue / total * 100 })).sort((a,b) => b.percentage-a.percentage) : []
+  const known = allocations.filter(row => row.known)
+  return { status: !valued ? 'unavailable' : valued < holdings.filter(row => Number(row?.quantity)>0).length ? 'partial' : 'available', largestSector: known[0] || null, allocations, coverage: { valued, total: holdings.filter(row => Number(row?.quantity)>0).length, classified }, hhi: known.length ? known.reduce((sum,row)=>sum+(row.marketValue/total*100)**2,0) : null }
 }
 
 function sortTransactions(transactions) {
@@ -101,6 +126,7 @@ function normalizeTransactions(rows) {
 function analyzeHoldingEpisodes(transactions, now, options) {
   const lots = new Map()
   const completed = []
+  let unmatchedSaleQuantity = 0
   for (const transaction of transactions) {
     const key = `${transaction.symbol}:${transaction.currency}`
     const queue = lots.get(key) || []
@@ -112,6 +138,7 @@ function analyzeHoldingEpisodes(transactions, now, options) {
         const lot = queue[0]
         const matched = Math.min(remaining, lot.quantity)
         completed.push({
+          saleId: transaction.id,
           symbol: transaction.symbol,
           currency: transaction.currency,
           days: Math.max(0, (transaction.executedAtMs - lot.boughtAt) / DAY_MS),
@@ -122,6 +149,7 @@ function analyzeHoldingEpisodes(transactions, now, options) {
         if (lot.quantity <= 1e-12) queue.shift()
       }
     }
+    if (transaction.type === 'SELL' && !queue.length) { /* Unmatched sales are identified below by matched quantities. */ }
     lots.set(key, queue)
   }
 
@@ -140,16 +168,18 @@ function analyzeHoldingEpisodes(transactions, now, options) {
     })
   }
 
+  for (const transaction of transactions.filter(row => row.type === 'SELL')) unmatchedSaleQuantity += Math.max(0, transaction.quantity - completed.filter(row => row.saleId === transaction.id).reduce((sum, row) => sum + row.quantity, 0))
   const shortEpisodes = completed.filter((episode) => episode.days < options.shortHoldingDays)
   return {
     status: transactions.length ? 'available' : 'insufficient_data',
     current,
     completed,
     summary: {
-      completedCount: completed.length,
-      averageCompletedDays: average(completed.map((episode) => episode.days)),
+      completedCount: new Set(completed.map(row => row.saleId)).size,
+      unmatchedSaleQuantity,
+      averageCompletedDays: completed.length ? completed.reduce((sum, row) => sum + row.days * row.quantity, 0) / completed.reduce((sum, row) => sum + row.quantity, 0) : null,
       medianCompletedDays: median(completed.map((episode) => episode.days)),
-      shortCompletedCount: shortEpisodes.length,
+      shortCompletedCount: new Set(shortEpisodes.map(row => row.saleId)).size,
     },
     warnings: transactions.length ? [] : ['Holding periods require valid transaction history.'],
   }
@@ -160,12 +190,12 @@ function buildInsights(metrics, options) {
   const insights = []
   const add = (insight) => insights.push({ generated_at: generatedAt, ...insight })
 
-  if (!metrics.transactionCount) {
-    add({ id: 'insufficient-history', category: 'data_quality', title: 'More transaction history is needed', summary: 'There are no valid recorded transactions in this portfolio, so behavioral patterns cannot be assessed.', severity: 'info', metrics: {}, period: metrics.period, evidence: [], confidence: 'low', data_quality: metrics.dataQuality, limitations: ['The ledger may be empty or historical activity may not have been imported.'], suggested_action: 'Add or review transaction history before drawing conclusions.' })
+  if (metrics.transactionCount < 4) {
+    add({ id: 'insufficient-history', category: 'data_quality', title: 'More transaction history is needed', summary: 'At least four valid transactions are needed for pattern analysis. Activity comparisons require twelve records across ninety days; repeated short exits require five completed matches.', severity: 'info', metrics: {}, period: metrics.period, evidence: [], confidence: 'low', data_quality: metrics.dataQuality, limitations: ['The ledger may be empty or historical activity may not have been imported.'], suggested_action: 'Add or review transaction history before drawing conclusions.' })
     return insights
   }
 
-  if (metrics.repeatedPurchases.length) {
+  if (metrics.repeatedPurchases.length && !metrics.regularIntervals.length) {
     const top = metrics.repeatedPurchases[0]
     add({ id: 'repeated-purchases', category: 'recurring_patterns', title: 'Repeated purchases were recorded', summary: `${top.symbol} was bought ${top.buyCount} times in the available ledger.`, severity: 'info', metrics: { symbol: top.symbol, buyCount: top.buyCount }, period: metrics.period, evidence: [`${top.buyCount} BUY transactions for ${top.symbol}`], confidence: top.buyCount >= 4 ? 'medium' : 'low', data_quality: metrics.dataQuality, limitations: ['Repeated purchases do not prove an automatic investment plan or a mistake.'], suggested_action: 'Review whether repeated purchases match your intended allocation process.' })
   }
@@ -190,8 +220,17 @@ function buildInsights(metrics, options) {
     }
   }
 
-  if (metrics.holdingPeriods.summary.shortCompletedCount > 0) {
+  if (metrics.holdingPeriods.summary.shortCompletedCount >= 3 && metrics.holdingPeriods.summary.completedCount >= 5) {
     add({ id: 'short-holding-periods', category: 'holding_duration', title: 'Short completed holding episodes were recorded', summary: `${metrics.holdingPeriods.summary.shortCompletedCount} completed episode(s) lasted less than ${options.shortHoldingDays} days.`, severity: 'attention', metrics: metrics.holdingPeriods.summary, period: metrics.period, evidence: [`Completed episodes: ${metrics.holdingPeriods.summary.completedCount}`], confidence: 'medium', data_quality: metrics.dataQuality, limitations: ['Short duration does not prove a mistake and is estimated from chronological inventory matching.'], suggested_action: 'Review whether these holding durations matched the original investment horizon.' })
+  }
+  if (metrics.concentration.status === 'available' && metrics.concentration.largestHoldingWeight > 0.25) {
+    const weight = metrics.concentration.largestHoldingWeight * 100
+    add({ id: 'current-concentration', category: 'current_risk', title: 'Current exposure is concentrated', summary: `The largest holding represents ${weight.toFixed(1)}% of current market value.`, severity: 'attention', metrics: metrics.concentration, evidence: [`Largest weight ${weight.toFixed(1)}%; HHI ${metrics.concentration.hhi.toFixed(0)}`], confidence: 'high', limitations: ['A current valuation snapshot; historical changes and investor intent are not inferred.'], suggested_action: 'Review how a company-specific loss at this weight would affect your financial goals.' })
+  }
+  const sectorRisk = metrics.sectorConcentration
+  if (sectorRisk?.largestSector && sectorRisk.largestSector.percentage > 40) {
+    const sector = sectorRisk.largestSector
+    add({ id: 'sector-concentration', category: 'current_risk', title: 'Current sector exposure is concentrated', summary: `${sector.name} represents ${sector.percentage.toFixed(1)}% of valued holdings across ${sector.holdings} holding(s).`, severity: 'attention', metrics: sector, evidence: [`Sector value ${sector.marketValue.toFixed(2)}; ${sector.percentage.toFixed(1)}% of the valued portfolio`], confidence: 'high', limitations: ['Based on current compatible quotes and available company metadata; it does not show historical allocation changes.'], suggested_action: 'Review whether this sector exposure is consistent with your intended risk limits.' })
   }
   return insights
 }
@@ -216,18 +255,20 @@ function analyzeBehavior(rows, holdings = [], inputOptions = {}) {
     currencies.set(transaction.currency, currency)
 
     const month = transaction.executedAt.slice(0, 7)
-    const period = activity.get(month) || { period: month, buyCount: 0, sellCount: 0, transactionCount: 0, grossNotional: 0 }
+    const period = activity.get(`${month}:${transaction.currency}`) || { period: month, currency: transaction.currency, buyNotional: 0, sellNotional: 0, buyCount: 0, sellCount: 0, transactionCount: 0, grossNotional: 0 }
+    period.buyNotional += transaction.buyNotional
+    period.sellNotional += transaction.sellNotional
     period.transactionCount += 1
     period.grossNotional += transaction.buyNotional + transaction.sellNotional
     if (transaction.type === 'BUY') period.buyCount += 1
     else period.sellCount += 1
-    activity.set(month, period)
+    activity.set(`${month}:${transaction.currency}`, period)
   }
 
   const dates = transactions.map((transaction) => transaction.executedAtMs)
   const intervals = dates.slice(1).map((date, index) => (date - dates[index]) / DAY_MS).filter((value) => value >= 0)
   const symbolsList = [...symbols.values()].sort((left, right) => right.transactionCount - left.transactionCount || left.symbol.localeCompare(right.symbol))
-  const repeatedPurchases = symbolsList.filter((item) => item.buyCount >= 2).sort((left, right) => right.buyCount - left.buyCount)
+  const repeatedPurchases = symbolsList.filter((item) => item.buyCount >= options.recurringMinimumBuys).sort((left, right) => right.buyCount - left.buyCount)
   const buySellCycles = symbolsList.filter((item) => item.buyCount >= 2 && item.sellCount >= 2)
   const regularIntervals = []
   for (const item of repeatedPurchases) {
@@ -244,18 +285,27 @@ function analyzeBehavior(rows, holdings = [], inputOptions = {}) {
   const midpoint = first !== undefined && last !== undefined ? first + (last - first) / 2 : null
   const earlierCount = midpoint === null ? 0 : transactions.filter((transaction) => transaction.executedAtMs <= midpoint).length
   const laterCount = midpoint === null ? 0 : transactions.filter((transaction) => transaction.executedAtMs > midpoint).length
-  const frequencyChange = transactions.length >= 4 ? { earlierCount, laterCount, ratio: earlierCount ? laterCount / earlierCount : null, elevated: earlierCount > 0 && laterCount / earlierCount >= options.elevatedActivityRatio } : null
+  const frequencyChange = transactions.length >= 12 && last - first >= 90 * DAY_MS ? { earlierCount, laterCount, ratio: earlierCount ? laterCount / earlierCount : null, elevated: earlierCount >= 4 && laterCount / earlierCount >= options.elevatedActivityRatio } : null
   const currencyBreakdown = [...currencies.values()].map((item) => ({ ...item, grossTradedNotional: item.buyNotional + item.sellNotional, feeRatio: item.buyNotional + item.sellNotional > 0 ? item.totalFees / (item.buyNotional + item.sellNotional) : null }))
   const holdingPeriods = analyzeHoldingEpisodes(transactions, now, options)
   const period = { start: first ? new Date(first).toISOString() : null, end: last ? new Date(last).toISOString() : null, completeLedgerAssumed: invalid.length === 0 }
   const dataQuality = { status: invalid.length || !transactions.length ? (transactions.length ? 'partial' : 'unavailable') : 'available', validTransactionCount: transactions.length, invalidTransactionCount: invalid.length, currencies: currencyBreakdown.map((item) => item.currency), warnings: invalid.length ? [`${invalid.length} transaction record(s) were excluded because required fields were invalid.`] : [], coverage: period }
+  const quarters = new Map()
+  for (const row of activity.values()) {
+    const quarter = `${row.period.slice(0, 4)}-Q${Math.ceil(Number(row.period.slice(5)) / 3)}`
+    const key = `${quarter}:${row.currency}`
+    const item = quarters.get(key) || { period: quarter, currency: row.currency, buyNotional: 0, sellNotional: 0 }
+    item.buyNotional += row.buyNotional; item.sellNotional += row.sellNotional; quarters.set(key, item)
+  }
   const metrics = {
+    activityByQuarter: [...quarters.values()],
     transactionCount: transactions.length,
     buyCount: transactions.filter((transaction) => transaction.type === 'BUY').length,
     sellCount: transactions.filter((transaction) => transaction.type === 'SELL').length,
     grossPurchaseNotional: currencyBreakdown.length === 1 ? currencyBreakdown[0].buyNotional : null,
     grossSaleNotional: currencyBreakdown.length === 1 ? currencyBreakdown[0].sellNotional : null,
     totalRecordedFees: currencyBreakdown.length === 1 ? currencyBreakdown[0].totalFees : null,
+    averagePurchaseSize: currencyBreakdown.length === 1 && transactions.some(row => row.type === 'BUY') ? currencyBreakdown[0].buyNotional / transactions.filter(row => row.type === 'BUY').length : null,
     currencyBreakdown,
     firstTransactionAt: period.start,
     latestTransactionAt: period.end,
@@ -268,6 +318,8 @@ function analyzeBehavior(rows, holdings = [], inputOptions = {}) {
     frequencyChange,
     holdingPeriods,
     concentration: calculateConcentration(holdings, options.currentQuotes, options.baseCurrency || holdings?.[0]?.currency || 'INR'),
+    sectorConcentration: calculateSectorConcentration(holdings, options.currentQuotes, options.metadata || {}, options.baseCurrency || holdings?.[0]?.currency || 'INR'),
+    realizedPnlByCurrency: [...new Set((holdings || []).map(row => String(row.currency || '').toUpperCase()).filter(Boolean))].map(currency => { const rows = holdings.filter(row => String(row.currency || '').toUpperCase() === currency); const valid = rows.every(row => finiteNumber(row.realized_pnl) !== null); return { currency, value: valid ? rows.reduce((sum,row)=>sum+Number(row.realized_pnl),0) : null, source: 'portfolio_holdings.realized_pnl' } }),
     holdingsProvided: Array.isArray(holdings) && holdings.length > 0,
     dataQuality,
     period,
@@ -287,7 +339,8 @@ function analyzeBehavior(rows, holdings = [], inputOptions = {}) {
       fees: 'sum of recorded fees only; taxes, spread, slippage, and unrecorded brokerage are excluded',
       recurringIntervals: `At least ${options.recurringMinimumBuys} purchases and 3 positive intervals with interval variability ratio ≤ 0.35`,
       holdingPeriods: 'Chronological FIFO matching is used only to estimate episode duration; it does not replace the database weighted-average cost ledger.',
-      concentration: 'Uses active holding quantity multiplied by a fresh compatible market quote; transaction prices are never substituted for current quotes.',
+      concentration: 'Stock and sector exposures use active holding quantity multiplied by current compatible quotes; transaction prices are never substituted for current quotes. Sector labels come from shared stock intelligence metadata.',
+      realizedPnl: 'Uses the portfolio ledger realized_pnl field, preserving the existing weighted-average accounting method; missing values remain unavailable.',
       currency: 'Notional and fees are grouped by currency; combined totals are null when multiple currencies are present.',
     },
     limitations: ['Behavioral findings describe recorded activity and do not prove mistakes, intent, skill, or causation.'],
@@ -300,4 +353,5 @@ module.exports = {
   normalizeTransactions,
   sortTransactions,
   calculateConcentration,
+  calculateSectorConcentration,
 }

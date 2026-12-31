@@ -44,9 +44,8 @@ export default function TradingViewWidget({ symbol, theme = 'dark' }) {
   }, [symbol, theme])
 
   return (
-    <div className="h-[520px] w-full overflow-hidden rounded-3xl border border-white/10 bg-slate-950/40">
+    <div className="h-[520px] w-full overflow-hidden rounded-[12px] border border-hairline bg-sidebar">
       <div ref={containerRef} className="tradingview-widget-container h-full w-full" />
     </div>
   )
 }
-

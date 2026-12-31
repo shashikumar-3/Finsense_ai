@@ -90,7 +90,22 @@ function validatePortfolioInsightPayload(body = {}, holdings = [], portfolio = {
 }
 
 function sanitizeAiText(value) {
-  return safeText(value, 6000).replace(/[<>]/g, '')
+  return safeText(value, 50000).replace(/[<>]/g, '')
+}
+
+function validateInsightNumbers(answer, facts) {
+  const allowed = []
+  function visit(value) {
+    if (typeof value === 'number' && Number.isFinite(value)) allowed.push(value, value * 100, value / 10000000)
+    else if (Array.isArray(value)) value.forEach(visit)
+    else if (value && typeof value === 'object') Object.values(value).forEach(visit)
+    else if (typeof value === 'string') for (const token of value.matchAll(/\d+(?:\.\d+)?/g)) allowed.push(Number(token[0]))
+  }
+  visit(facts)
+  return [...answer.matchAll(/(?<![A-Za-z])[-+]?\d[\d,]*(?:\.\d+)?/g)].every(match => {
+    const value = Number(match[0].replaceAll(',', ''))
+    return allowed.some(item => Math.abs(item - value) <= Math.max(0.015, Math.abs(item) * 0.0005))
+  })
 }
 
 function formatFact(value) {
@@ -105,7 +120,7 @@ function formatPercentage(value) {
 }
 
 function buildPortfolioInsightQuery() {
-  return 'Explain this portfolio using only the verified ledger facts and computed analysis supplied below. Return exactly three short plain-text paragraphs headed Conclusion:, Interpretation:, and Caveats:. Start with a direct conclusion about what the supplied data does and does not support. Discuss concentration, sector mix, and historical risk only when the corresponding supplied calculations are available and complete; otherwise say they cannot be assessed. Treat P&L only as ledger accounting, never as a return rate or evidence of investment performance. Historical risk metrics are a current-holdings proxy, not reconstructed account performance. Clearly distinguish verified facts from interpretation. Do not invent prices, news, fundamentals, forecasts, citations, provider/model identifiers or status, or buy/sell instructions.'
+  return 'Explain this portfolio using only the verified ledger facts and computed analysis supplied below. Use sections headed Conclusion:, Interpretation:, and Caveats:. Give a concise executive summary, then rank significant findings with numerical evidence, explain why each matters, and give a concrete educational review question. Cover value, stock and sector exposure, realised versus unrealised P&L, historical risk methodology, and missing data when supported. Do not merely repeat totals. Do not independently recalculate figures. Start with a direct conclusion about what the supplied data does and does not support. Discuss concentration, sector mix, and historical risk only when the corresponding supplied calculations are available and complete; otherwise say they cannot be assessed. Treat P&L only as ledger accounting, never as a return rate or evidence of investment performance. Historical risk metrics are a current-holdings proxy, not reconstructed account performance. Clearly distinguish verified facts from interpretation. Do not invent prices, news, fundamentals, forecasts, citations, provider/model identifiers or status, or buy/sell instructions.'
 }
 
 function buildDeterministicPortfolioInsight(facts = {}) {
@@ -129,8 +144,8 @@ function buildDeterministicPortfolioInsight(facts = {}) {
     ? computed.sectorAllocations.filter((item) => {
       const percentage = finiteNumber(item?.percentage)
       return percentage !== null && percentage >= 0 && percentage <= 100
+        && item?.known === true
         && safeText(item?.name, 80)
-        && !/^unknown|unclassified|n\/a$/i.test(safeText(item?.name, 80))
     })
     : []
   const largest = [...allocations].sort((a, b) => Number(b.percentage) - Number(a.percentage))[0]
@@ -210,6 +225,7 @@ function buildPortfolioInsightCacheKey(userId, portfolioId, facts) {
 }
 
 module.exports = {
+  validateInsightNumbers,
   buildPortfolioInsightCacheKey,
   buildPortfolioInsightQuery,
   buildDeterministicPortfolioInsight,

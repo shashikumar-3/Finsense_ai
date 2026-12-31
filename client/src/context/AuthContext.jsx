@@ -1,14 +1,16 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { clearConversationHistory } from '../lib/conversationHistory'
+import { saveProfile } from '../api/profileApi'
 import { supabase } from '../lib/supabase'
 
 const AuthContext = createContext(null)
 
-const authDebug = (...args) => {
-  if (import.meta.env.DEV) console.info(...args)
+const authDebug = (event) => {
+  if (import.meta.env.DEV && import.meta.env.VITE_AUTH_DEBUG === 'true') console.info(event)
 }
 
-const authDebugError = (...args) => {
-  if (import.meta.env.DEV) console.error(...args)
+const authDebugError = (event) => {
+  if (import.meta.env.DEV && import.meta.env.VITE_AUTH_DEBUG === 'true') console.error(event)
 }
 
 const PROFILE_REQUEST_TIMEOUT_MS = 8000
@@ -41,18 +43,14 @@ function buildBaseAccountInfo(overrides = {}) {
   return {
     membership: 'Starter account',
     planStatus: 'Active',
-    joinedOn: new Date().toLocaleDateString('en-GB', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-    }),
+    joinedOn: 'Not recorded',
     ...overrides,
   }
 }
 
 function mapProfileToUser(authUser, profile) {
   const metadata = authUser.user_metadata ?? {}
-  const joinedOn = profile?.joined_on || profile?.created_at
+  const joinedOn = profile?.joined_on || profile?.created_at || authUser.created_at
 
   const displayName =
     profile?.display_name ||
@@ -262,6 +260,7 @@ export function AuthProvider({ children }) {
         authDebug('[AUTH DEBUG] No Supabase session')
 
         loadedSessionUserId.current = null
+        clearConversationHistory()
         setUser(null)
         setIsAuthLoading(false)
 
@@ -302,6 +301,7 @@ export function AuthProvider({ children }) {
         )
 
         loadedSessionUserId.current = null
+        clearConversationHistory()
         setUser(null)
         setIsAuthLoading(false)
 
@@ -655,9 +655,15 @@ export function AuthProvider({ children }) {
         }
       },
 
+      async updateProfile(input) {
+        const saved = await saveProfile(input)
+        setUser(current => current?.id === saved.id ? { ...current, name: saved.display_name, username: saved.username, avatar: saved.avatar } : current)
+        return saved
+      },
+
       async logout() {
         const { error } =
-          await supabase.auth.signOut()
+          await supabase.auth.signOut({ scope: 'local' })
 
         if (error) {
           return {
@@ -669,6 +675,7 @@ export function AuthProvider({ children }) {
         }
 
         loadedSessionUserId.current = null
+        clearConversationHistory()
         setUser(null)
 
         return { ok: true }

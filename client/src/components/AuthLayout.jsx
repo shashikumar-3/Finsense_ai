@@ -1,74 +1,58 @@
 import { Link } from 'react-router-dom'
 import { motion } from 'framer-motion'
+import { BrandMark } from './AppShell'
 
 function AuthLayout({ eyebrow, title, description, footer, children }) {
   return (
-    <div className="min-h-screen bg-aurora px-4 py-6 text-slate-200 md:px-6 lg:px-8">
-      <div className="pointer-events-none fixed inset-0 overflow-hidden">
-        <div className="tech-line left-[6%] top-24 h-40 w-40" />
-        <div className="tech-line right-[9%] top-32 h-52 w-52" />
-        <div className="absolute left-[10%] top-20 h-64 w-64 rounded-full bg-aqua/10 blur-3xl" />
-        <div className="absolute bottom-[16%] right-[12%] h-72 w-72 rounded-full bg-cyan/10 blur-3xl" />
-      </div>
-
-      <div className="relative mx-auto flex min-h-[calc(100vh-3rem)] max-w-[1240px] items-center">
-        <div className="grid w-full gap-6 xl:grid-cols-[1fr_0.9fr]">
+    <div className="flex min-h-screen bg-canvas px-4 py-6 text-primary md:px-6 lg:px-8">
+      <div className="mx-auto flex w-full max-w-[1160px] items-center">
+        <div className="grid w-full gap-6 lg:grid-cols-[1.1fr_0.9fr] lg:gap-10">
           <motion.section
-            initial={{ opacity: 0, x: -20 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ duration: 0.4, ease: 'easeOut' }}
-            className="hero-shell flex min-h-[520px] flex-col justify-between px-6 py-8 md:px-8 md:py-10"
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+            className="flex flex-col justify-between rounded-[16px] border border-hairline bg-sidebar p-7 md:p-10"
           >
             <div>
-              <Link to="/" className="inline-flex items-center gap-3">
-                <div className="flex h-14 w-14 items-center justify-center rounded-[20px] bg-black shadow-[0_18px_40px_rgba(0,0,0,0.38)] ring-1 ring-white/5">
-                  <span className="font-display text-xl text-aqua">F</span>
-                </div>
-                <div>
-                  <p className="font-sans text-2xl font-semibold tracking-[-0.04em] text-white">
-                    FinSense
-                  </p>
-                  <div className="-mt-1 flex items-center text-xl font-semibold tracking-[-0.04em]">
-                    <span className="text-aqua">A</span>
-                    <span className="text-[#ff4a4a]">I</span>
-                  </div>
-                </div>
+              <Link to="/" className="inline-flex items-center gap-2.5">
+                <BrandMark />
+                <span className="text-[16px] font-medium tracking-[-0.01em] text-primary">
+                  FinSense <span className="text-muted">AI</span>
+                </span>
               </Link>
             </div>
 
-            <div className="max-w-xl">
-              <p className="hero-badge inline-flex rounded-full px-4 py-2 text-xs uppercase tracking-[0.28em] text-cyan">
-                {eyebrow}
-              </p>
-              <h1 className="mt-8 font-display text-4xl font-semibold leading-tight text-white md:text-6xl">
+            <div className="my-12 max-w-lg">
+              <p className="ticker-chip w-fit">{eyebrow}</p>
+              <h1 className="mt-5 text-[32px] font-medium leading-[1.12] tracking-[-0.025em] text-primary md:text-[42px]">
                 {title}
               </h1>
-              <p className="mt-6 max-w-lg text-base leading-8 text-slate-300">{description}</p>
+              <p className="mt-4 text-[15px] leading-7 text-secondary">{description}</p>
             </div>
 
-            <div className="grid gap-4 md:grid-cols-3">
+            <div className="divide-y divide-hairline border-t border-hairline">
               {[
-                ['Portfolio clarity', 'Single place for account, planning, and intelligence.'],
-                ['Fast access', 'Protected routes keep personal workflows behind login.'],
-                ['User profile', 'Profile now reflects live account details after auth.'],
+                ['Market research', 'NSE quotes, fundamentals, technicals, and dated news kept separate from commentary'],
+                ['Portfolio ledger', 'FIFO accounting, cost basis, and realized P&L computed server-side from your trades'],
+                ['Scenario planning', 'Macro sensitivity tests and inflation-adjusted goal projections with explicit assumptions'],
               ].map(([heading, copy]) => (
-                <div key={heading} className="rounded-[24px] border border-white/10 bg-white/[0.03] p-4">
-                  <h3 className="font-medium text-white">{heading}</h3>
-                  <p className="mt-2 text-sm leading-6 text-slate-400">{copy}</p>
+                <div key={heading} className="py-3.5 first:pt-4">
+                  <p className="text-[13px] font-medium text-primary">{heading}</p>
+                  <p className="mt-0.5 text-[13px] leading-5 text-muted">{copy}</p>
                 </div>
               ))}
             </div>
           </motion.section>
 
           <motion.section
-            initial={{ opacity: 0, x: 20 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ duration: 0.4, ease: 'easeOut', delay: 0.05 }}
-            className="glass-panel flex items-center rounded-[32px] px-5 py-6 md:px-8 md:py-8"
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1], delay: 0.05 }}
+            className="glass-panel flex items-center rounded-[16px] p-6 md:p-8"
           >
             <div className="w-full">
               {children}
-              {footer ? <div className="mt-6 text-sm text-slate-400">{footer}</div> : null}
+              {footer ? <div className="mt-6 border-t border-hairline pt-5 text-[13px] text-secondary">{footer}</div> : null}
             </div>
           </motion.section>
         </div>

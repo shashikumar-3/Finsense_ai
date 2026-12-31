@@ -39,18 +39,12 @@ function axisTicks(min, max, count = 4) {
   return Array.from({ length: count }, (_, idx) => min + step * idx)
 }
 
-function getLabelIndexes(length, activeRange) {
+function getLabelIndexes(length) {
   if (!length) {
     return []
   }
 
-  const markers =
-    activeRange === '1d'
-      ? [0, 0.2, 0.4, 0.6, 0.8, 1]
-      : activeRange === '1w'
-        ? [0, 0.2, 0.4, 0.6, 0.8, 1]
-        : [0, 0.2, 0.4, 0.6, 0.8, 1]
-
+  const markers = [0, 0.2, 0.4, 0.6, 0.8, 1]
   return Array.from(new Set(markers.map((ratio) => Math.min(length - 1, Math.floor((length - 1) * ratio)))))
 }
 
@@ -75,11 +69,11 @@ export default function StockCandlestickChart({
 }) {
   const [hoverIndex, setHoverIndex] = useState(null)
   const width = 1100
-  const height = 520
+  const height = 460
   const padLeft = 18
-  const padRight = 64
+  const padRight = 68
   const padTop = 20
-  const padBottom = 68
+  const padBottom = 56
 
   const { minPrice, maxPrice, candles, labelIndexes } = useMemo(() => {
     const safePoints = points.filter(
@@ -106,9 +100,9 @@ export default function StockCandlestickChart({
       minPrice,
       maxPrice,
       candles: safePoints,
-      labelIndexes: getLabelIndexes(safePoints.length, activeRange),
+      labelIndexes: getLabelIndexes(safePoints.length),
     }
-  }, [activeRange, points])
+  }, [points])
 
   const plotWidth = width - padLeft - padRight
   const candleGap = Math.max(plotWidth / Math.max(candles.length, 1), 4.2)
@@ -116,37 +110,48 @@ export default function StockCandlestickChart({
   const candleWidth = Math.min(Math.max(candleGap * widthConfig.ratio, widthConfig.min), widthConfig.max)
   const ticks = axisTicks(minPrice, maxPrice)
   const activeCandle = hoverIndex === null ? candles[candles.length - 1] : candles[hoverIndex]
+  const activeBullish = activeCandle ? activeCandle.close >= activeCandle.open : true
 
   return (
-    <div className="overflow-hidden rounded-[28px] border border-white/10 bg-[#050b0f]">
-      <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 text-sm">
-        <div className="flex flex-wrap items-center gap-7">
-          <p className="text-slate-400">
-            Price <span className="ml-2 font-semibold text-emerald-400">{formatPrice(activeCandle?.close)}</span>
+    <div className="overflow-hidden rounded-[12px] border border-hairline bg-sidebar">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-hairline px-4 py-3 text-[13px]">
+        <div className="flex flex-wrap items-center gap-5 font-mono tabular-nums">
+          <p className="text-muted">
+            Price{' '}
+            <span className={`ml-1.5 font-medium ${activeBullish ? 'text-positive' : 'text-negative'}`}>
+              {formatPrice(activeCandle?.close)}
+            </span>
           </p>
-          <p className="text-slate-400">
-            O <span className="ml-1 font-semibold text-slate-200">{formatPrice(activeCandle?.open)}</span>
+          <p className="text-muted">
+            O <span className="ml-1 text-primary">{formatPrice(activeCandle?.open)}</span>
           </p>
-          <p className="text-slate-400">
-            H <span className="ml-1 font-semibold text-emerald-400">{formatPrice(activeCandle?.high)}</span>
+          <p className="text-muted">
+            H <span className="ml-1 text-primary">{formatPrice(activeCandle?.high)}</span>
           </p>
-          <p className="text-slate-400">
-            L <span className="ml-1 font-semibold text-slate-200">{formatPrice(activeCandle?.low)}</span>
+          <p className="text-muted">
+            L <span className="ml-1 text-primary">{formatPrice(activeCandle?.low)}</span>
           </p>
-          <p className="text-slate-400">
-            C <span className="ml-1 font-semibold text-emerald-400">{formatPrice(activeCandle?.close)}</span>
+          <p className="text-muted">
+            C <span className="ml-1 text-primary">{formatPrice(activeCandle?.close)}</span>
           </p>
         </div>
       </div>
 
-      <div className="h-[520px] w-full px-3">
+      <div className="h-[460px] w-full px-2 py-2">
         <svg viewBox={`0 0 ${width} ${height}`} className="h-full w-full">
           {ticks.map((tick) => {
             const y = scalePrice(tick, minPrice, maxPrice, height, padTop, padBottom)
             return (
               <g key={tick}>
-                <line x1={padLeft} y1={y} x2={width - padRight} y2={y} stroke="rgba(51,65,85,0.35)" />
-                <text x={width - 8} y={y + 4} fill="#64748b" fontSize="11" textAnchor="end">
+                <line x1={padLeft} y1={y} x2={width - padRight} y2={y} stroke="var(--chart-grid)" strokeDasharray="3 3" />
+                <text
+                  x={width - 8}
+                  y={y + 4}
+                  fill="var(--chart-tick)"
+                  fontSize="11"
+                  fontFamily="IBM Plex Mono, monospace"
+                  textAnchor="end"
+                >
                   {formatPrice(tick)}
                 </text>
               </g>
@@ -161,12 +166,12 @@ export default function StockCandlestickChart({
             const lowY = scalePrice(candle.low, minPrice, maxPrice, height, padTop, padBottom)
             const isBullish = candle.close >= candle.open
             const bodyY = Math.min(openY, closeY)
-            const bodyHeight = Math.max(Math.abs(openY - closeY), activeRange === '1d' ? 2.8 : 2.4)
-            const color = isBullish ? '#19d3c5' : '#ff7a59'
+            const bodyHeight = Math.max(Math.abs(openY - closeY), activeRange === '1d' ? 2.6 : 2.2)
+            const color = isBullish ? '#4cc38a' : '#e55353'
 
             return (
               <g key={`${candle.datetime}-${idx}`} onMouseEnter={() => setHoverIndex(idx)} onMouseLeave={() => setHoverIndex(null)}>
-                <line x1={x} y1={highY} x2={x} y2={lowY} stroke={color} strokeWidth={activeRange === '1d' ? '1.4' : '1.3'} />
+                <line x1={x} y1={highY} x2={x} y2={lowY} stroke={color} strokeWidth="1.25" />
                 <rect
                   x={x - candleWidth / 2}
                   y={bodyY}
@@ -191,7 +196,7 @@ export default function StockCandlestickChart({
             y1={height - padBottom + 4}
             x2={width - padRight}
             y2={height - padBottom + 4}
-            stroke="rgba(51,65,85,0.6)"
+            stroke="var(--hairline)"
           />
 
           {labelIndexes.map((index) => {
@@ -202,7 +207,15 @@ export default function StockCandlestickChart({
 
             const x = padLeft + candleGap * index + candleGap / 2
             return (
-              <text key={`${candle.datetime}-label`} x={x} y={height - 22} fill="#64748b" fontSize="11" textAnchor="middle">
+              <text
+                key={`${candle.datetime}-label`}
+                x={x}
+                y={height - 20}
+                fill="var(--chart-tick)"
+                fontSize="11"
+                fontFamily="IBM Plex Mono, monospace"
+                textAnchor="middle"
+              >
                 {formatDate(candle.datetime, activeRange)}
               </text>
             )
@@ -210,16 +223,17 @@ export default function StockCandlestickChart({
         </svg>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 px-5 py-4">
-        <div className="flex flex-wrap gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-hairline px-4 py-3">
+        <div className="inline-flex flex-wrap gap-1 rounded-[8px] border border-hairline bg-card p-1">
           {rangeOptions.map((option) => (
             <button
               key={option.value}
+              type="button"
               onClick={() => onRangeChange(option.value)}
-              className={`inline-flex min-w-12 justify-center rounded-full border px-4 py-2 text-sm font-medium transition ${
+              className={`inline-flex min-w-10 justify-center rounded-[6px] px-2.5 py-1 font-mono text-[12px] font-medium transition-colors duration-150 ${
                 activeRange === option.value
-                  ? 'border-slate-400 bg-white/8 text-white'
-                  : 'border-white/10 text-slate-400 hover:border-slate-500 hover:text-white'
+                  ? 'bg-raised text-primary'
+                  : 'text-muted hover:text-primary'
               }`}
             >
               {option.label}
@@ -231,7 +245,7 @@ export default function StockCandlestickChart({
           href={terminalUrl}
           target="_blank"
           rel="noreferrer"
-          className="rounded-full border border-white/10 px-4 py-2 text-sm font-medium text-slate-300 transition hover:border-cyan/40 hover:text-white"
+          className="btn-secondary !px-3 !py-1.5 text-[12px]"
         >
           Terminal
         </a>

@@ -38,6 +38,18 @@ def _number(value: Any) -> float | None:
         return None
 
 
+def reporting_period_label(value: Any) -> str | None:
+    """Normalize provider epoch seconds without inventing a reporting date."""
+    if value is None:
+        return None
+    try:
+        if isinstance(value, (int, float)):
+            return datetime.fromtimestamp(value, tz=timezone.utc).date().isoformat()
+        return datetime.fromisoformat(str(value)[:10]).date().isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
 def _score(value: float | None, rules: list[tuple[float, float]], inverse: bool = False) -> float | None:
     if value is None:
         return None
@@ -128,7 +140,7 @@ def fetch_fundamentals(symbol: str) -> dict[str, Any]:
         "country": info.get("country"),
         "financial_sector": financial_sector,
         "currency": info.get("currency") or info.get("financialCurrency"),
-        "period": info.get("lastFiscalYearEnd") or info.get("mostRecentQuarter"),
+        "period": reporting_period_label(info.get("lastFiscalYearEnd") or info.get("mostRecentQuarter")),
         "metrics": metrics,
         "annual_results": statement_summary.get("annual_results", []),
         "quarterly_results": statement_summary.get("quarterly_results", []),

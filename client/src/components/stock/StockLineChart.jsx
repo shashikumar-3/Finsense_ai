@@ -9,11 +9,18 @@ import {
 } from 'recharts'
 
 const tooltipStyle = {
-  background: 'rgba(8, 15, 17, 0.96)',
-  border: '1px solid rgba(71, 85, 105, 0.45)',
-  borderRadius: '14px',
-  color: '#e2e8f0',
-  boxShadow: '0 18px 36px rgba(2, 6, 23, 0.35)',
+  backgroundColor: 'var(--chart-tooltip-bg)',
+  border: '1px solid var(--chart-tooltip-border)',
+  borderRadius: '8px',
+  color: 'var(--chart-tooltip-text)',
+  fontSize: '12px',
+  boxShadow: '0 8px 24px rgba(0, 0, 0, 0.24)',
+}
+
+const axisTickStyle = {
+  fill: 'var(--chart-tick)',
+  fontSize: 11,
+  fontFamily: '"IBM Plex Mono", ui-monospace, monospace',
 }
 
 function formatXAxisLabel(datetime, activeRange) {
@@ -85,34 +92,34 @@ export default function StockLineChart({
   const lastClose = data[data.length - 1]?.close
   const firstClose = data[0]?.close
   const isPositive = Number.isFinite(firstClose) && Number.isFinite(lastClose) ? lastClose >= firstClose : true
-  const strokeColor = isPositive ? '#19d3c5' : '#ff7a59'
+  const strokeColor = isPositive ? '#4cc38a' : '#e55353'
   const priceDomain = getPriceDomain(data)
 
   return (
-    <div className="overflow-hidden rounded-[28px] border border-white/10 bg-[#050b0f]">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-5 py-4">
-        <div className="flex flex-wrap items-center gap-6 text-sm">
-          <p className="text-slate-400">
-            Price <span className="ml-2 font-semibold text-white">{Number(lastClose || 0).toFixed(2)}</span>
+    <div className="overflow-hidden rounded-[12px] border border-hairline bg-sidebar">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline px-4 py-3">
+        <div className="flex flex-wrap items-center gap-6 font-mono text-[13px] tabular-nums">
+          <p className="text-muted">
+            Price <span className="ml-1.5 font-medium text-primary">{Number(lastClose || 0).toFixed(2)}</span>
           </p>
         </div>
       </div>
 
-      <div className="chart-wrapper h-[420px] w-full px-3 py-4">
+      <div className="chart-wrapper h-[400px] w-full px-3 py-4">
         <ResponsiveContainer width="100%" height="100%">
-          <LineChart data={data} margin={{ top: 8, right: 8, left: -20, bottom: 36 }}>
-            <CartesianGrid vertical={false} stroke="rgba(51, 65, 85, 0.35)" />
+          <LineChart data={data} margin={{ top: 8, right: 8, left: -20, bottom: 28 }}>
+            <CartesianGrid vertical={false} stroke="var(--chart-grid)" strokeDasharray="3 3" />
             <XAxis
               dataKey="label"
               interval={getTickInterval(activeRange)}
               minTickGap={28}
-              tick={{ fill: '#64748b', fontSize: 11 }}
+              tick={axisTickStyle}
               axisLine={false}
               tickLine={false}
             />
             <YAxis
               orientation="right"
-              tick={{ fill: '#64748b', fontSize: 11 }}
+              tick={axisTickStyle}
               axisLine={false}
               tickLine={false}
               domain={priceDomain}
@@ -123,21 +130,29 @@ export default function StockLineChart({
               labelFormatter={(value, payload) => formatTooltipLabel(payload?.[0]?.payload?.datetime || value)}
               formatter={(value) => [`Rs ${Number(value).toFixed(2)}`, 'Price']}
             />
-            <Line type="monotone" dataKey="close" stroke={strokeColor} strokeWidth={2.8} dot={false} isAnimationActive={false} />
+            <Line
+              type="monotone"
+              dataKey="close"
+              stroke={strokeColor}
+              strokeWidth={2}
+              dot={false}
+              isAnimationActive={false}
+            />
           </LineChart>
         </ResponsiveContainer>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 px-5 py-4">
-        <div className="flex flex-wrap gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-hairline px-4 py-3">
+        <div className="inline-flex flex-wrap gap-1 rounded-[8px] border border-hairline bg-card p-1">
           {rangeOptions.map((option) => (
             <button
               key={option.value}
+              type="button"
               onClick={() => onRangeChange(option.value)}
-              className={`inline-flex min-w-12 justify-center rounded-full border px-4 py-2 text-sm font-medium transition ${
+              className={`inline-flex min-w-10 justify-center rounded-[6px] px-2.5 py-1 font-mono text-[12px] font-medium transition-colors duration-150 ${
                 activeRange === option.value
-                  ? 'border-slate-400 bg-white/8 text-white'
-                  : 'border-white/10 text-slate-400 hover:border-slate-500 hover:text-white'
+                  ? 'bg-raised text-primary'
+                  : 'text-muted hover:text-primary'
               }`}
             >
               {option.label}
@@ -149,7 +164,7 @@ export default function StockLineChart({
           href={terminalUrl}
           target="_blank"
           rel="noreferrer"
-          className="rounded-full border border-white/10 px-4 py-2 text-sm font-medium text-slate-300 transition hover:border-cyan/40 hover:text-white"
+          className="btn-secondary !px-3 !py-1.5 text-[12px]"
         >
           Terminal
         </a>

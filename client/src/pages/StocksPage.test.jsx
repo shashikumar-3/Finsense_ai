@@ -38,7 +38,7 @@ describe('StocksPage search states', () => {
     renderPage()
 
     expect(await screen.findByText('RELIANCE')).toBeInTheDocument()
-    expect(fetchStockIntelligenceBatch).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(fetchStockIntelligenceBatch).toHaveBeenCalledTimes(1))
     await act(async () => {
       resolveBatch([])
     })

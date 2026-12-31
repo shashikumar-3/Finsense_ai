@@ -7,12 +7,14 @@ from unittest.mock import patch
 import requests
 
 from Rag_model.llm.finrobot_agent import (
+    _answer_generation,
     _call_gemini,
     _build_prompt,
     _validate_answer_consistency,
     build_agent_context,
     generate_finrobot_response,
 )
+from Rag_model.pipeline.telemetry import sink
 from Rag_model.llm.question_understanding import deterministic_question_plan
 
 
@@ -62,6 +64,26 @@ def research_document(comparison=False):
 
 
 class FinrobotContextTests(unittest.TestCase):
+    def test_disconnected_stream_resets_partial_text_and_retries_once(self):
+        from unittest.mock import Mock
+        partial = Mock()
+        partial.iter_lines.return_value = [b'data: {"candidates":[{"content":{"parts":[{"text":"Partial"}]}}]}']
+        complete = Mock()
+        complete.iter_lines.return_value = [b'data: {"candidates":[{"content":{"parts":[{"text":"Complete"}]},"finishReason":"STOP"}]}']
+        events = []
+        event_token = sink.set(events.append)
+        generation_token = _answer_generation.set(True)
+        try:
+            with patch.dict('os.environ', {'GEMINI_API_KEY': 'test-key', 'LLM_RETRY_COUNT': '2'}), patch('Rag_model.llm.finrobot_agent.requests.post', side_effect=[partial, complete]) as post:
+                self.assertEqual(_call_gemini('question'), 'Complete')
+                self.assertEqual(post.call_count, 2)
+            self.assertEqual(events, [{'type': 'delta', 'text': 'Partial'}, {'type': 'reset'}, {'type': 'delta', 'text': 'Complete'}])
+            partial.close.assert_called_once()
+            complete.close.assert_called_once()
+        finally:
+            sink.reset(event_token)
+            _answer_generation.reset(generation_token)
+
     def test_gemini_transport_error_never_logs_or_returns_request_credentials(self):
         secret = "test-gemini-secret"
         transport_error = requests.ConnectionError(
@@ -81,7 +103,7 @@ class FinrobotContextTests(unittest.TestCase):
         self.assertNotIn(secret, str(raised.exception))
         self.assertIn("ConnectionError", stderr.getvalue())
 
-    def test_retired_model_uses_documented_replacement_and_modern_payload(self):
+    def test_configured_model_is_not_silently_replaced_or_reasoning_reduced(self):
         response = requests.Response()
         response.status_code = 200
         response._content = json.dumps({"candidates": [{"content": {"parts": [
@@ -90,9 +112,9 @@ class FinrobotContextTests(unittest.TestCase):
         with patch.dict("os.environ", {"LLM_MODEL": "gemini-2.0-flash", "GEMINI_API_KEY": "test-key", "LLM_MAX_TOKENS": "1200"}):
             with patch("Rag_model.llm.finrobot_agent.requests.post", return_value=response) as post:
                 self.assertEqual(_call_gemini("question"), "Final answer")
-        self.assertTrue(post.call_args.args[0].endswith("/gemini-3.6-flash:generateContent"))
+        self.assertTrue(post.call_args.args[0].endswith("/gemini-2.0-flash:generateContent"))
         self.assertEqual(post.call_args.kwargs["json"]["generationConfig"],
-                         {"maxOutputTokens": 1200, "thinkingConfig": {"thinkingLevel": "low"}})
+                         {"maxOutputTokens": 1200})
 
     def test_transient_503_retries_within_total_timeout_budget(self):
         unavailable = requests.Response()
@@ -955,6 +977,22 @@ class FinrobotContextTests(unittest.TestCase):
     def test_new_conversation_has_no_previous_context(self):
         context = build_agent_context(research_document(), "Analyse Tata Steel")
         self.assertIsNone(context["conversation_context"])
+
+    def test_validator_rejects_internal_strength_score_in_prose(self):
+        context = build_agent_context(research_document(), "What is the 6-month outlook?")
+        ok, _ = _validate_answer_consistency("The fundamental strength score is 78.3.", context)
+        self.assertFalse(ok)
+
+    def test_validator_checks_crore_conversion_against_financial_evidence(self):
+        context = {'fundamental_facts': {'revenue': 2832480000000}}
+        self.assertTrue(_validate_answer_consistency('Revenue was ₹283,248 crore.', context)[0])
+        self.assertFalse(_validate_answer_consistency('Revenue was ₹2,832,480 crore.', context)[0])
+        self.assertTrue(_validate_answer_consistency('A news article discusses market-wide dividends of ₹5.5 lakh crore.', context)[0])
+
+    def test_macro_requires_conditional_unverified_currency_exposure(self):
+        context = {'question_plan': {'intent': 'macro_impact'}, 'company_knowledge': {'documents': []}}
+        self.assertFalse(_validate_answer_consistency('Its export earnings are predominantly in dollars.', context)[0])
+        self.assertTrue(_validate_answer_consistency('If export earnings exceed foreign currency costs, a weaker rupee could improve margins. Actual currency exposure is unavailable.', context)[0])
 
     def test_validator_rejects_unavailable_hype_and_unknown_sentiment_contradictions(self):
         context = build_agent_context(research_document(), "What is the 6-month outlook?")
