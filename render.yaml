@@ -43,7 +43,7 @@ services:
       - key: RAG_WORKERS
         value: "1"
       - key: RAG_PREWARM
-        value: "true"
+        value: "false"
       - key: MARKET_TTL_MINUTES
         value: "30"
       - key: NEWS_TTL_MINUTES
@@ -53,6 +53,10 @@ services:
       - key: MACRO_REQUEST_TIMEOUT_MS
         value: "15000"
       - key: INTELLIGENCE_REFRESH_CONCURRENCY
-        value: "4"
+        value: "1"
+      - key: OPENBLAS_NUM_THREADS
+        value: "1"
+      - key: OMP_NUM_THREADS
+        value: "1"
       - key: STOCK_SYMBOLS
         value: RELIANCE,TCS,INFY,HDFCBANK,ICICIBANK,SBIN,ITC,LT,KOTAKBANK,BHARTIARTL,HINDUNILVR,WIPRO

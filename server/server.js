@@ -218,7 +218,14 @@ app.get('/', (req, res) => {
 })
 
 function sendServerError(res, message, error, status = 500) {
-  console.error(message, error?.name || 'Error')
+  // Log only a bounded classification, never raw provider URLs or credentials.
+  const providerMessage = String(error?.message || '')
+  const category = /429|too many|rate.?limit/i.test(providerMessage) ? 'rate_limited'
+    : /401|403|unauthori|forbidden|crumb|cookie/i.test(providerMessage) ? 'provider_access'
+      : /timeout|timed out|abort/i.test(providerMessage) ? 'timeout'
+        : /fetch failed|ENOTFOUND|ECONN|network/i.test(providerMessage) ? 'network'
+          : /validat|schema/i.test(providerMessage) ? 'validation' : 'unknown'
+  console.error(message, error?.name || 'Error', { category, status: Number(error?.status || error?.response?.status) || undefined })
 
   return res.status(status).json({
     success: false,
