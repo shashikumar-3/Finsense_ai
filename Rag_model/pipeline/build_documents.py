@@ -14,17 +14,14 @@ from typing import Any
 import requests
 from dotenv import load_dotenv
 
-try:
-    from market.scanner import analyze_stock
-    from news.news_processor import process_stock_news
-except ImportError:
-    import sys
+def analyze_stock(*args, **kwargs):
+    from market.scanner import analyze_stock as implementation
+    return implementation(*args, **kwargs)
 
-    ROOT = Path(__file__).resolve().parents[1]
-    if str(ROOT) not in sys.path:
-        sys.path.insert(0, str(ROOT))
-    from market.scanner import analyze_stock
-    from news.news_processor import process_stock_news
+
+def process_stock_news(*args, **kwargs):
+    from news.news_processor import process_stock_news as implementation
+    return implementation(*args, **kwargs)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]

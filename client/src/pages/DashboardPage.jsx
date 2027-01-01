@@ -1,7 +1,8 @@
 import { ArrowRight, RefreshCw } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { fetchIntelligenceStoreStats, fetchStockIntelligence } from '../api/intelligenceApi'
+import { fetchStockIntelligence, fetchStockIntelligenceBatch } from '../api/intelligenceApi'
+import { fetchMarketOverview } from '../api/stocksApi'
 import MetricCard from '../components/MetricCard'
 import SectionCard from '../components/SectionCard'
 import { TrendChart } from '../components/Charts'
@@ -11,6 +12,32 @@ import { normalizeSectorName } from '../lib/portfolioAnalysis'
 
 const FEATURED_SYMBOLS = indianStockSymbols.slice(0, 4)
 const SECTOR_COLORS = ['#2fb87e', '#5c88b5', '#d49a3a', '#d96267', '#71717a', '#6b8e78']
+const DASHBOARD_CACHE_KEY = 'finsense.dashboard.market.v1'
+const DASHBOARD_CACHE_TTL = 15 * 60 * 1000
+
+function readDashboardCache() {
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(DASHBOARD_CACHE_KEY) || 'null')
+    if (cached?.savedAt && Date.now() - cached.savedAt < DASHBOARD_CACHE_TTL && Array.isArray(cached.items)) return cached
+  } catch { /* Storage may be unavailable or contain an older schema. */ }
+  return null
+}
+
+function saveDashboardCache(items) {
+  try { sessionStorage.setItem(DASHBOARD_CACHE_KEY, JSON.stringify({ savedAt: Date.now(), items })) } catch { /* Browser storage is optional. */ }
+}
+
+function mergeDashboardItems(previous, incoming) {
+  const merged = [...previous]
+  for (const item of incoming) {
+    const symbol = item?.document?.symbol
+    if (!symbol) continue
+    const index = merged.findIndex(existing => existing.document?.symbol === symbol)
+    if (index >= 0) merged[index] = item
+    else merged.push(item)
+  }
+  return merged
+}
 
 function buildSectorAllocation(items) {
   const counts = new Map()
@@ -39,50 +66,85 @@ function sentimentDotColor(sentiment = '') {
 }
 
 function DashboardPage() {
-  const [items, setItems] = useState([])
-  const [storeStats, setStoreStats] = useState(null)
-  const [loading, setLoading] = useState(true)
+  const [items, setItems] = useState(() => readDashboardCache()?.items || [])
+  const [marketOverview, setMarketOverview] = useState(null)
+  const [marketError, setMarketError] = useState('')
+  const [loading, setLoading] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [backgroundRefreshing, setBackgroundRefreshing] = useState(false)
   const [error, setError] = useState('')
   const [lastRefreshed, setLastRefreshed] = useState(null)
+  const itemsRef = useRef(items)
+  itemsRef.current = items
 
-  async function loadSnapshot(signal, force = false) {
+  const loadSnapshot = useCallback(async (signal, force = false) => {
     setError('')
     setRefreshing(force)
-    // Statistics are optional: a failed store inspection must not block quotes.
-    void fetchIntelligenceStoreStats({ signal }).then(setStoreStats).catch(() => {})
-    const results = await Promise.allSettled(FEATURED_SYMBOLS.map(async (symbol) => {
-      try {
-        const cached = !force && await fetchStockIntelligence(symbol, { includeNews: true, cachedOnly: true, signal })
-        if (cached?.document && !signal.aborted) {
-          setItems(previous => [...previous.filter(item => item.document?.symbol !== cached.document.symbol), cached])
-          setLoading(false)
-          const updated = Date.parse(cached.document.refresh_metadata?.market_updated_at || cached.document.updated_at || '')
-          if (Number.isFinite(updated) && Date.now() - updated < 5 * 60 * 1000) return cached
-        }
-      } catch { /* A missing cache must not prevent provider retrieval. */ }
-      if (signal.aborted) return
-      setBackgroundRefreshing(true)
-      const fresh = await fetchStockIntelligence(symbol, { includeNews: true, refresh: force, signal })
-      if (!fresh?.document) throw new Error('No stock record returned by the intelligence service.')
-      if (!signal.aborted) setItems(previous => [...previous.filter(item => item.document?.symbol !== fresh.document.symbol), fresh])
-      return fresh
-    }))
-    if (signal.aborted) return
-    const failures = results.filter(result => result.status === 'rejected')
-    setError(failures.length ? `${failures.length} of ${FEATURED_SYMBOLS.length} stock updates failed. ${failures[0].reason.message} Cached records, if present, remain visible.` : '')
-    if (failures.length < FEATURED_SYMBOLS.length) setLastRefreshed(new Date())
     setLoading(false)
+    setBackgroundRefreshing(true)
+    let failed = 0
+    let firstError = ''
+    let updatedAny = false
+    let knownSymbols = new Set(itemsRef.current.map(item => item.document?.symbol?.replace(/\.NS$/i, '').toUpperCase()).filter(Boolean))
+    try {
+      if (!force) {
+        const result = await fetchStockIntelligenceBatch(FEATURED_SYMBOLS, { includeNews: true, cachedOnly: true, signal })
+        const cached = result.filter(item => item?.document)
+        if (cached.length && !signal.aborted) {
+          knownSymbols = new Set(cached.map(item => item.document.symbol.replace(/\.NS$/i, '').toUpperCase()))
+          setItems(previous => {
+            const next = mergeDashboardItems(previous, cached)
+            saveDashboardCache(next)
+            return next
+          })
+          updatedAny = true
+        }
+      }
+    } catch (err) {
+      firstError ||= err.message
+    }
+    if (signal.aborted) return
+    // Refresh sequentially because the shared Chroma worker is single-process.
+    // Each completed stock appears immediately instead of waiting for all four.
+    const refreshSymbols = force ? FEATURED_SYMBOLS : FEATURED_SYMBOLS.filter(symbol => {
+      const item = readDashboardCache()?.items?.find(candidate => candidate.document?.symbol?.replace(/\.NS$/i, '').toUpperCase() === symbol)
+        || itemsRef.current.find(candidate => candidate.document?.symbol?.replace(/\.NS$/i, '').toUpperCase() === symbol)
+      const stamp = Date.parse(item?.document?.refresh_metadata?.market_updated_at || item?.document?.updated_at || '')
+      return !knownSymbols.has(symbol) || !Number.isFinite(stamp) || Date.now() - stamp > 5 * 60 * 1000
+    })
+    for (const symbol of refreshSymbols) {
+      try {
+        const fresh = await fetchStockIntelligence(symbol, { includeNews: true, refresh: force, signal })
+        if (!fresh?.document || signal.aborted) continue
+        setItems(previous => {
+          const next = mergeDashboardItems(previous, [fresh])
+          saveDashboardCache(next)
+          return next
+        })
+        updatedAny = true
+      } catch (err) {
+        failed += 1
+        firstError ||= err.message
+        break
+      }
+    }
+    if (signal.aborted) return
+    setError(failed ? `Background research refresh stopped after a provider failure. ${firstError} Previously loaded records remain visible. Retry when the provider is available.` : '')
+    if (updatedAny) setLastRefreshed(new Date())
     setRefreshing(false)
     setBackgroundRefreshing(false)
-  }
+  }, [])
 
   useEffect(() => {
     const controller = new AbortController()
+    void fetchMarketOverview({ signal: controller.signal }).then(data => {
+      if (!controller.signal.aborted) { setMarketOverview(data); setMarketError('') }
+    }).catch(err => {
+      if (!controller.signal.aborted) setMarketError(err.message || 'Market overview is temporarily unavailable.')
+    })
     void loadSnapshot(controller.signal)
     return () => controller.abort()
-  }, [])
+  }, [loadSnapshot])
 
   async function handleRefresh() {
     const signal = AbortSignal.timeout(100000)
@@ -193,6 +255,22 @@ function DashboardPage() {
         </div>
       </section>
 
+      <section aria-label="NSE market indices" className="grid gap-3 sm:grid-cols-2">
+        {(marketOverview?.indexes || []).map(index => (
+          <div key={index.symbol} className="flex items-center justify-between gap-4 rounded-[10px] border border-hairline bg-card px-4 py-3">
+            <div>
+              <p className="text-[12px] text-muted">{index.symbol}</p>
+              <p className="mt-1 font-mono text-[19px] tabular-nums text-primary">{index.price == null ? 'Not available' : Number(index.price).toLocaleString('en-IN')}</p>
+            </div>
+            <div className={`text-right font-mono text-[12px] tabular-nums ${Number(index.changePercent) > 0 ? 'text-positive' : Number(index.changePercent) < 0 ? 'text-negative' : 'text-muted'}`}>
+              <div>{index.changePercent == null ? 'Change unavailable' : `${Number(index.changePercent) > 0 ? '+' : ''}${Number(index.changePercent).toFixed(2)}%`}</div>
+              <div className="mt-1 text-muted">{index.timestamp ? `As of ${new Date(index.timestamp).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}` : 'Quote time unavailable'}</div>
+            </div>
+          </div>
+        ))}
+        {!marketOverview?.indexes?.length ? <div role={marketError ? 'status' : undefined} className="rounded-[10px] border border-hairline bg-card px-4 py-3 text-[12px] text-muted">{marketError ? `Market indices unavailable: ${marketError}` : 'Loading NSE market indices…'}</div> : null}
+      </section>
+
       {error ? (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-negative/25 bg-negative/10 px-4 py-3 text-[13px] text-negative">
           <span>{error}</span>
@@ -214,7 +292,7 @@ function DashboardPage() {
           subtitle="Hype intensity versus RSI across the live featured watchlist"
           action={
             <span className="ticker-chip">
-              {storeStats?.item_count ?? 'Not available'} indexed
+              {documents.length} of {FEATURED_SYMBOLS.length} featured loaded
             </span>
           }
         >
@@ -238,7 +316,7 @@ function DashboardPage() {
             </>
           ) : (
             <div className="flex h-[300px] items-center justify-center rounded-[8px] border border-dashed border-hairline p-6 text-center text-[13px] text-muted">
-              No stock intelligence is available yet. Refresh the briefing after the market-data service is ready.
+              {backgroundRefreshing ? 'Research data is loading in the background. Market indices and workspace tools are available.' : 'No stock intelligence is available yet. Refresh the briefing after the market-data service is ready.'}
             </div>
           )}
         </SectionCard>

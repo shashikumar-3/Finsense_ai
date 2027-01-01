@@ -25,18 +25,34 @@ for _module_root in (PIPELINE_ROOT, RAG_ROOT):
     if str(_module_root) not in sys.path:
         sys.path.insert(0, str(_module_root))
 
-try:
-    from ..analysis.historical_metrics import calculate_historical_metrics
-    from ..analysis.strength_analyzer import analyze_strength, fetch_selective_fundamental_evidence
-    from ..llm.finrobot_agent import generate_finrobot_response, understand_agent_question
-    from ..market.stocks import get_historical_data
-    from ..market.technicals import calculate_technicals
-except ImportError:
-    from analysis.historical_metrics import calculate_historical_metrics
-    from analysis.strength_analyzer import analyze_strength, fetch_selective_fundamental_evidence
-    from llm.finrobot_agent import generate_finrobot_response, understand_agent_question
-    from market.stocks import get_historical_data
-    from market.technicals import calculate_technicals
+
+def calculate_historical_metrics(*args, **kwargs):
+    module = importlib.import_module("analysis.historical_metrics")
+    return module.calculate_historical_metrics(*args, **kwargs)
+
+def analyze_strength(*args, **kwargs):
+    module = importlib.import_module("analysis.strength_analyzer")
+    return module.analyze_strength(*args, **kwargs)
+
+def fetch_selective_fundamental_evidence(*args, **kwargs):
+    module = importlib.import_module("analysis.strength_analyzer")
+    return module.fetch_selective_fundamental_evidence(*args, **kwargs)
+
+def generate_finrobot_response(*args, **kwargs):
+    module = importlib.import_module("llm.finrobot_agent")
+    return module.generate_finrobot_response(*args, **kwargs)
+
+def understand_agent_question(*args, **kwargs):
+    module = importlib.import_module("llm.finrobot_agent")
+    return module.understand_agent_question(*args, **kwargs)
+
+def get_historical_data(*args, **kwargs):
+    module = importlib.import_module("market.stocks")
+    return module.get_historical_data(*args, **kwargs)
+
+def calculate_technicals(*args, **kwargs):
+    module = importlib.import_module("market.technicals")
+    return module.calculate_technicals(*args, **kwargs)
 
 
 def _pipeline_module(name: str):

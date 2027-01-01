@@ -49,7 +49,8 @@ export async function fetchNseStocks({ search = '', limit = 100, offset = 0, sig
   return data
 }
 
-export async function fetchMarketOverview() {
-  const response = await fetch(`${API_BASE_URL}/api/market-overview`)
+export async function fetchMarketOverview({ signal } = {}) {
+  const timeout = AbortSignal.timeout(12000)
+  const response = await fetch(`${API_BASE_URL}/api/market-overview`, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
   return parseJson(response)
 }

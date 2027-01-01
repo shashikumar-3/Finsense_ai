@@ -16,8 +16,6 @@ if (process.env.NODE_ENV !== 'production') {
   dotenv.config({ path: path.join(environmentRoot, 'client', '.env.local'), override: false })
 }
 
-const { execFile } = require('child_process')
-const { promisify } = require('util')
 const express = require('express')
 const cors = require('cors')
 const helmet = require('helmet')
@@ -56,8 +54,26 @@ const {
 } = require('./rippleAnalysis')
 const { loadCurrentMacroData } = require('./macroData')
 
-const execFileAsync = promisify(execFile)
 const app = express()
+const { AsyncLocalStorage } = require('node:async_hooks')
+const { randomUUID } = require('node:crypto')
+const requestTiming = new AsyncLocalStorage()
+app.use((req, res, next) => {
+  const id = randomUUID()
+  const started = performance.now()
+  res.set('X-Request-ID', id)
+  requestTiming.run({ id, stages: [] }, () => {
+    const timing = requestTiming.getStore()
+    res.once('finish', () => {
+      if (process.env.PERFORMANCE_LOGGING === 'true') console.info(JSON.stringify({
+        event: 'request_timing', id, route: req.route?.path || 'unmatched',
+        status: res.statusCode, ms: Math.round(performance.now() - started), stages: timing.stages,
+      }))
+    })
+    next()
+  })
+})
+
 const port = process.env.PORT || 5000
 const allowedOrigin = process.env.CLIENT_ORIGIN || 'http://localhost:5173'
 const isProduction = process.env.NODE_ENV === 'production'
@@ -72,7 +88,6 @@ const nseSymbolsRefreshMs = 24 * 60 * 60 * 1000
 const projectRoot = path.resolve(__dirname, '..')
 const ragRoot = path.join(projectRoot, 'Rag_model')
 const nseSymbolsCachePath = path.join(ragRoot, 'pipeline', 'data', 'nse_symbols_cache.json')
-const ragServicePath = path.join(ragRoot, 'pipeline', 'rag_service.py')
 const marketOverviewSymbols = [
   'RELIANCE',
   'TCS',
@@ -236,26 +251,11 @@ function sendServerError(res, message, error, status = 500) {
   })
 }
 
-app.get('/api/health', async (req, res) => {
-  const health = {
-    status: 'ok',
-    backend: 'ok',
-    transactionPriceResolver: 'historical-market-v2',
-    rag: 'unknown',
-    timestamp: new Date().toISOString(),
-  }
-
-  try {
-    health.ragStore = await runRagCommand(['stats'], { timeout: 30000 })
-    health.rag = 'ok'
-  } catch (error) {
-    health.status = 'degraded'
-    health.rag = 'error'
-    health.ragMessage = 'RAG service is not available.'
-  }
-
-  return res.status(health.status === 'ok' ? 200 : 503).json(health)
-})
+// Render liveness must never queue behind Chroma/Gemini work. RAG readiness is
+// reported by /api/intelligence/store, which callers can query independently.
+app.get('/api/health', (req, res) => res.status(200).json({
+  status: 'ok', backend: 'ok', timestamp: new Date().toISOString(),
+}))
 
 function mapRangeToDays(range) {
   switch ((range || '').toLowerCase()) {
@@ -390,63 +390,31 @@ function setCachedMarketResponse(key, payload, ttlMs) {
   setBoundedCache(marketResponseCache, key, payload, ttlMs, cacheLimits.market)
 }
 
-function extractJson(text) {
-  const trimmed = (text || '').trim()
-  if (!trimmed) {
-    return null
-  }
-
-  try {
-    return JSON.parse(trimmed)
-  } catch (_) {
-    return null
-  }
-}
-
-function formatRagCommand(args) {
-  return String(args[0] || 'unknown')
-}
-
+// Reuse the existing bounded worker for CLI commands instead of importing
+// Python, pandas and ChromaDB in a new process on every cache lookup.
+const ragReadCache = new Map()
+const ragReadPending = new Map()
+const dataWorker = new RagWorker({ executable: pythonExecutable, script: path.join(ragRoot, 'pipeline', 'worker.py'), cwd: ragRoot })
+process.once('exit', () => dataWorker.close())
 async function runRagCommand(args, { timeout = 20 * 60 * 1000 } = {}) {
-  let stdout = ''
-  const command = formatRagCommand(args)
-
-  try {
-    const execResult = await execFileAsync(
-      pythonExecutable,
-      [ragServicePath, ...args],
-      {
-        cwd: ragRoot,
-        timeout,
-        maxBuffer: 20 * 1024 * 1024,
-        env: {
-          ...process.env,
-          PYTHONIOENCODING: 'utf-8',
-        },
-      },
-    )
-    stdout = execResult.stdout
-  } catch (err) {
-    if (err.killed || err.signal === 'SIGTERM') {
-      throw new Error(
-        `RAG command timed out after ${Math.round(timeout / 1000)}s: ${command}`,
-      )
+  const started = performance.now()
+  const timing = requestTiming.getStore()
+  const cacheable = ['stock', 'stocks', 'stats', 'search'].includes(args[0]) && !args.includes('--refresh')
+  const key = JSON.stringify(args)
+  const cached = ragReadCache.get(key)
+  if (cacheable && cached?.expires > Date.now()) { timing?.stages.push({ stage: 'rag_cache', ms: 0, hit: true }); return structuredClone(cached.value) }
+  if (cacheable && ragReadPending.has(key)) return structuredClone(await ragReadPending.get(key))
+  const request = dataWorker.run(args, { timeout }).then(result => {
+    timing?.stages.push({ stage: 'rag', command: args[0], ms: Math.round(performance.now() - started), queueMs: result.queueMs, workerMs: result.workerMs, python: result.timings })
+    if (args.includes('--refresh') || args[0] === 'refresh') ragReadCache.clear()
+    if (cacheable && result.result?.found !== false) {
+      if (ragReadCache.size >= 100) ragReadCache.delete(ragReadCache.keys().next().value)
+      ragReadCache.set(key, { value: result.result, expires: Date.now() + 10000 })
     }
-
-    const exitCode = err.code ?? 'unknown'
-    throw new Error(
-      `RAG command failed (exit code ${exitCode}): ${command}`,
-    )
-  }
-
-  const parsed = extractJson(stdout)
-  if (parsed !== null) {
-    return parsed
-  }
-
-  throw new Error(
-    `Unable to parse RAG output (exit code 0): ${command}`,
-  )
+    return result.result
+  }).finally(() => ragReadPending.delete(key))
+  if (cacheable) ragReadPending.set(key, request)
+  return structuredClone(await request)
 }
 
 function toBoolean(value, defaultValue = false) {

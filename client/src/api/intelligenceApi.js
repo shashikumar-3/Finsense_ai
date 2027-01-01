@@ -36,7 +36,10 @@ export async function fetchStockIntelligenceBatch(
     includeNews: String(includeNews),
     cachedOnly: String(cachedOnly),
   })
-  const response = await fetch(`${API_BASE_URL}/api/intelligence/stocks?${query.toString()}`, { signal })
+  const timeout = AbortSignal.timeout(45000)
+  const response = await fetch(`${API_BASE_URL}/api/intelligence/stocks?${query.toString()}`, {
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  })
   const data = await parseJson(response)
   if (!Array.isArray(data?.items)) {
     throw new Error('Intelligence service returned an invalid stock batch.')

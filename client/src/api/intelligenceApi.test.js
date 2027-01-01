@@ -18,7 +18,7 @@ describe('fetchStockIntelligenceBatch', () => {
       .resolves.toEqual([{ document: { symbol: 'RELIANCE.NS' } }])
     expect(fetch).toHaveBeenCalledWith(
       expect.stringContaining('/api/intelligence/stocks?'),
-      expect.objectContaining({ signal: undefined }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     )
   })
 

@@ -163,12 +163,14 @@ function StockDetailPage() {
         if (!silent) setLoading(true)
         else setRefreshing(true)
         setError('')
-        const [quoteResult, chartResult] = await Promise.all([
-          fetchStock(symbol),
-          fetchStockChart(symbol, { range: chartRange, interval: getIntervalForRange(chartRange) }),
+        await Promise.all([
+          fetchStock(symbol).then(result => {
+            setQuote(result || null)
+            setLoading(false)
+          }),
+          fetchStockChart(symbol, { range: chartRange, interval: getIntervalForRange(chartRange) })
+            .then(result => setChartPoints(result.points || [])),
         ])
-        setQuote(quoteResult || null)
-        setChartPoints(chartResult.points || [])
       } catch (err) {
         setError(err.message || 'Unable to load stock details.')
       } finally {
@@ -235,11 +237,12 @@ function StockDetailPage() {
           setIntelligenceStatus('')
         }
       } else {
-        setIntelligenceStatus('Fetching live market data and news (first load ~15s)...')
-        await loadIntelligence({ includeNews: true })
+        setIntelligenceStatus('Loading fundamentals and technical analysis...')
+        await loadIntelligence({ includeNews: false })
         if (!intelligenceAbortRef.current) {
           setIntelligenceLoading(false)
-          setIntelligenceStatus('')
+          setIntelligenceStatus('Loading news separately...')
+          await loadIntelligence({ includeNews: true })
         }
       }
     }

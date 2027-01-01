@@ -5,6 +5,25 @@ const { spawn } = require('node:child_process')
 const PORT = 5023
 const BASE_URL = `http://127.0.0.1:${PORT}`
 
+test('health is a lightweight liveness response independent of RAG readiness', async () => {
+  const port = 5027
+  const { child, ready } = startServer(port, { PYTHON_EXECUTABLE: 'python-that-must-not-start-for-health' })
+  try {
+    await ready
+    const started = performance.now()
+    const response = await fetch(`http://127.0.0.1:${port}/api/health`)
+    const body = await response.json()
+    assert.equal(response.status, 200)
+    assert.equal(body.backend, 'ok')
+    assert.equal(body.status, 'ok')
+    assert.equal(body.ragStore, undefined)
+    assert.ok(response.headers.get('x-request-id'))
+    assert.ok(performance.now() - started < 1000)
+  } finally {
+    if (!child.killed) child.kill()
+  }
+})
+
 function startServer(port = PORT, overrides = {}) {
   const child = spawn(process.execPath, ['server/server.js'], {
     cwd: require('node:path').resolve(__dirname, '..'),
